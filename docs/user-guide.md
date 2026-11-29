@@ -38,7 +38,7 @@ dotnet add package ServiceMq.Sqlite --version 7.4.0
 dotnet add package ServiceMq.SharpCoreDb --version 8.0.0   # requires .NET 11
 ```
 
-ServiceMq and ServiceMq.Sqlite target `netstandard2.0` and `net8.0`; ServiceMq.SharpCoreDb targets `net11.0` only (7.4.0 is the last release that runs on .NET 10). The core package depends on
+ServiceMq and ServiceMq.Sqlite target `netstandard2.0` and `net8.0`; ServiceMq.SharpCoreDb targets `net11.0` from 8.0.0 on (7.4.0, still the current nuget.org release, is the last version that runs on .NET 10). The core package depends on
 ServiceWire 7.0 and does not pull in SQLite or native SQLite libraries.
 
 ---

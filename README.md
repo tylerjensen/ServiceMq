@@ -44,7 +44,7 @@ For SharpCoreDB storage (requires .NET 10):
 dotnet add package ServiceMq.SharpCoreDb --version 8.0.0
 ```
 
-ServiceMq and ServiceMq.Sqlite target `netstandard2.0` and `net8.0`; ServiceMq.SharpCoreDb targets `net11.0` only (SharpCoreDB 2.x from 2.1.0 on ships a `net11.0` assembly only; 7.4.0 is the last release that runs on .NET 10). ServiceMq 7 uses ServiceWire 7.0.
+ServiceMq and ServiceMq.Sqlite target `netstandard2.0` and `net8.0`. ServiceMq.SharpCoreDb targets `net11.0` from 8.0.0 on, because SharpCoreDB 2.1.0 and later ship a `net11.0` assembly only; 7.4.0 — still the current nuget.org release — is the last version that runs on .NET 10, and 8.0.0 is not published yet. ServiceMq 7 uses ServiceWire 7.0.
 
 ## Quick start
 
