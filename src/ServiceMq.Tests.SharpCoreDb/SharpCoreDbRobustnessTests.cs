@@ -7,6 +7,8 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB;
 using Xunit;
@@ -614,6 +616,100 @@ namespace ServiceMq.Tests.SharpCoreDb
                 Assert.Equal(new[] { "queue_items" }, TableNames(root));
                 Assert.False(File.Exists(orphan));
                 Assert.False(File.Exists(Path.Combine(root, "queue_items_g7.dat")));
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        // ----- engine configuration (caller-supplied DatabaseConfig) -----------------------
+
+        /// <summary>
+        /// A caller-supplied <see cref="DatabaseConfig"/> is copied onto the engine config the
+        /// provider hands to SharpCoreDB, and its properties are init-only, so that copy is
+        /// reflective. This pins that the copy actually runs (no other test passes a non-null
+        /// config), that an explicit config wins over the fast new-store default, and that the
+        /// store round-trips across a reopen with the same config — which the README requires
+        /// because SharpCoreDB selects its storage engine from the config at open time.
+        /// </summary>
+        [Fact]
+        public void ExplicitDatabaseConfig_IsAppliedAndSurvivesReopen()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password, new DatabaseConfig()))
+                {
+                    store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
+                    Assert.Equal("payload", store.Read(StorageArea.Outgoing, "a.omq").Value);
+                }
+
+                // An explicit config is not the provider's fast new-store default, so the
+                // manifest must not advertise the "fast" engine marker for this store.
+                var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(root, ManifestFile)))!;
+                Assert.NotEqual("fast", (string?)manifest["engine"]?.GetValue<string>());
+
+                using (var store = new SharpCoreDbMessageStore(root, Password, new DatabaseConfig()))
+                {
+                    Assert.Equal("payload", store.Read(StorageArea.Outgoing, "a.omq").Value);
+                    Assert.Equal(new[] { "a.omq" }, store.GetKeys(StorageArea.Outgoing).ToArray());
+                    Assert.Equal(1, store.GetStatistics(StorageArea.Outgoing).Count);
+                }
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// <c>EnableBatchEncryption</c> is forced on for the engine config no matter what the
+        /// caller passes, so a caller-supplied config cannot weaken the store to plaintext on
+        /// disk. Also proves the reflective copy tolerates an explicit <c>false</c>.
+        /// </summary>
+        [Fact]
+        public void ExplicitDatabaseConfig_CannotDisableAtRestEncryption()
+        {
+            const string secret = "plaintext-that-must-never-appear";
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password,
+                    new DatabaseConfig { EnableBatchEncryption = false }))
+                {
+                    store.Write(StorageArea.Outgoing, "s.omq", secret, DurabilityMode.FlushToDisk);
+                    Assert.Equal(secret, store.Read(StorageArea.Outgoing, "s.omq").Value);
+                }
+
+                Assert.False(SharpCoreDbStorageTests.ContainsText(root, secret),
+                    "EnableBatchEncryption must stay forced on even when the caller passes false.");
+
+                using var reopened = new SharpCoreDbMessageStore(root, Password,
+                    new DatabaseConfig { EnableBatchEncryption = false });
+                Assert.Equal(secret, reopened.Read(StorageArea.Outgoing, "s.omq").Value);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// The async surface is a cancellation-aware wrapper over the synchronous store: a
+        /// canceled token must throw before touching storage and must leave the instance (and
+        /// the engine handle) usable afterwards.
+        /// </summary>
+        [Fact]
+        public async Task AsyncSurface_HonorsCancellation_AndLeavesStoreUsable()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using var store = Open(root);
+                using var canceled = new CancellationTokenSource();
+                canceled.Cancel();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => store.WriteAsync(StorageArea.Outgoing, "c.omq", "payload", DurabilityMode.FlushToDisk, canceled.Token));
+                Assert.False(store.Contains(StorageArea.Outgoing, "c.omq"));
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => store.ReadAsync(StorageArea.Outgoing, "c.omq", canceled.Token));
+
+                await store.WriteAsync(StorageArea.Outgoing, "c.omq", "payload", DurabilityMode.FlushToDisk);
+                Assert.Equal("payload", (await store.ReadAsync(StorageArea.Outgoing, "c.omq")).Value);
             }
             finally { SharpCoreDbStorageTests.Cleanup(root); }
         }
