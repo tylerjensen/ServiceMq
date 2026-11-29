@@ -1,46 +1,58 @@
 # Project Memory — ServiceMq fork (MPCoreDeveloper)
 
 Internal operational notes for the MPCoreDeveloper fork of [tylerjensen/ServiceMq](https://github.com/tylerjensen/ServiceMq).
-Last updated: 2026-09-13.
+Last updated: 2026-11-29.
 
 ## Repos & remotes
 - Workspace: `d:\repos\MPCoreDeveloper\ServiceMq` — main work branch `feature/sharpcoredb-provider`
 - `fork`  = https://github.com/MPCoreDeveloper/ServiceMq.git (we can push here)
 - `origin` = https://github.com/tylerjensen/ServiceMq.git (Tyler — **READ-only for us**, `push: false`)
 
-## NuGet ownership — IMPORTANT (corrected 2026-09-13)
-- `ServiceMq.SharpCoreDb` on nuget.org is **OWNED by `tylerjensen`** (the nuget.org "Owners" field).
-- `Authors: MPCoreDeveloper` in the catalog is **only the csproj `<Authors>` tag**, NOT ownership. Do not confuse the two again.
-- Only version published so far: **7.1.0** (SharpCoreDB 1.9.3, **no icon**). `7.1.1 / 7.2.0 / 7.3.0` are NOT on nuget.org yet.
-- 7.1.0 was pushed by **Tyler** (owner = first pusher) on 2026-08-22 ~14:43Z, built from merge commit `d62abbb`, alongside `ServiceMq` (14:42:11Z) and `ServiceMq.Sqlite` (14:42:37Z).
-- To publish future versions (e.g. 7.3.0 with the logo) either:
-  1. **Tyler publishes** after merging PR #2 (how 7.1.0 was done), or
-  2. **Tyler adds MPCoreDeveloper as nuget.org co-owner** (package page → Manage owners) — then our `NUGET_API_KEY` CI workflow can publish.
-- Otherwise nuget.org rejects the push with 401. **Do NOT run the publish workflow until ownership is granted.**
-- Since our account has only READ on the git repo, we also **cannot merge PR #2** — only Tyler can.
+## Sync status (2026-11-29)
+- `origin/master` = `207bab4` "ignore local build artifacts", on top of `bec00d8` "Fix async queue reliability and prepare 7.4.0 release".
+- `master` = `d2b67c4` = merge of `origin/master` into the fork master. **The only diff against upstream is `PROJECT_MEMORY.md`** — we carry everything from upstream master.
+- `feature/sharpcoredb-provider` = `d2b67c4` (fast-forwarded onto `master`). PR #2 was already merged upstream, so the branch no longer holds unique code.
+- `fork/master` and `fork/feature/sharpcoredb-provider` are pushed; `fork/dev` = `origin/dev` = `3546956` (untouched).
+- Upstream has **no git tags** (`git ls-remote --tags origin` is empty), so the `v*` trigger of the publish workflow has never fired. Releases are cut from `master` commits.
+- Local validation on `d2b67c4`: `dotnet build src/ServiceMq.slnx -c Release` OK (0 warnings / 0 errors) and `dotnet test src/ServiceMq.slnx -c Release` = **63 passed** (`ServiceMq.Tests`, net8.0) + **43 passed** (`ServiceMq.Tests.SharpCoreDb`, net10.0), 0 failed.
 
-## Open work / releases
-- **PR #2** — https://github.com/tylerjensen/ServiceMq/pull/2 (`MPCoreDeveloper:feature/sharpcoredb-provider` → `master`), OPEN + CLEAN. Contains:
+## NuGet status (verified 2026-11-29 via api.nuget.org)
+- The complete **7.4.0 train is live**: `ServiceMq` 7.4.0, `ServiceMq.Sqlite` 7.4.0 and `ServiceMq.SharpCoreDb` 7.4.0.
+- `ServiceMq.SharpCoreDb` versions on nuget.org: **7.1.0 and 7.4.0 only**. `7.1.1 / 7.2.0 / 7.3.0` were never published, so 7.4.0 is the first SharpCoreDB package carrying the 2.0.0.3 engine, the async API and **the logo** — the 7.4.0 nuspec contains `<icon>docs/images/servicemq-logo.png</icon>`.
+- The 7.4.0 nuspec has `<repository type="git" commit="bec00d83…">` = upstream `bec00d8`, so it was packed from upstream `master` (which already contains our PR #2 work through merge `6d27109`). The fork `NUGET_API_KEY` workflow was not involved.
+- nuget.org ownership of `ServiceMq.SharpCoreDb` was **not re-verified** after 7.4.0 shipped. Check the package's Owners field before assuming the fork workflow may push: if it is not ours, a push returns 401, and pushing an existing upstream version is pointless (`--skip-duplicate`).
+- `ServiceMq` (core) shows the same gap: 7.0.0, 7.1.0, 7.4.0 — no 7.2.0 / 7.3.0.
+- `Authors: MPCoreDeveloper` in the catalog is still only the csproj `<Authors>` tag, NOT ownership.
+
+## Releases & PRs
+- **PR #2** — https://github.com/tylerjensen/ServiceMq/pull/2 (`MPCoreDeveloper:feature/sharpcoredb-provider` → `master`): **MERGED** by `tylerje` on 2026-09-13T13:14:50Z as `6d27109` "Merge pull request #2 from MPCoreDeveloper/feature/sharpcoredb-provider" (8 commits, 38 files, +2317 / −384). It carried:
   - `0001e37` SharpCoreDB **2.0.0.2** engine (package 7.1.1)
   - `78b4d05` perf: default stores to fastest correct engine mode
   - `979b84e` SharpCoreDB → **2.0.0.3**, SonarCloud high-severity fixes, package 7.2.0
   - `620fab4` async API (`IAsyncMessageStore` + async `MessageQueue` methods), package 7.3.0
   - `4622a6b` docs/comments synced to pin 2.0.0.3
-  - `b4960f2` **logo**: `docs/images/servicemq-logo.png` (Tyler's official 1.6.4 icon) wired as `<PackageIcon>` in `ServiceMq.SharpCoreDb.csproj`; verified packed in nupkg
+  - `b4960f2` **logo**: `docs/images/servicemq-logo.png` wired as `<PackageIcon>`
   - `613e1ab` / `db7eb1d` CI workflows + `sonar-project.properties`
-- The logo only shows on nuget.org **after a new version is published** (existing 7.1.0 cannot be retrofitted).
+- Upstream then shipped `bec00d8` (**7.4.0**): async receive cancellation, acknowledgement lease retention, async capacity accounting, `FlushToDisk` for async writes and appends (see `docs/release-notes-7.4.md`), plus `207bab4` ignoring `artifacts/` and `.sonarqube/`.
+- No open PRs on `tylerjensen/ServiceMq` or on the fork as of 2026-11-29. New work should branch from `master` (= upstream) again.
 
 ## Branches
-- `fork/master` = upstream `cb0acee` + our CI commit `6096a34` (workflow files + sonar-project.properties, needed for `workflow_dispatch`).
-- `fork/feature/sharpcoredb-provider` = `db7eb1d` (6-7 commits ahead of upstream, 0 behind).
+- `master` = `d2b67c4` = upstream `207bab4` + `PROJECT_MEMORY.md`; the older fork commits `6096a34` / `547d341` are ancestors inside that merge.
+- `feature/sharpcoredb-provider` = `d2b67c4` (identical to `master`).
 - `fork/dev` = `origin/dev` = `3546956`.
-- Historical gotcha: GitHub showed the fork default branch "behind" Tyler because fork `master` was never updated; fixed by fast-forwarding to `cb0acee`. Our feature branch is always the branch carrying new work (ahead, not behind).
+- Historical gotcha: GitHub showed the fork default branch "behind" Tyler because fork `master` was never updated; fixed by fast-forwarding to `cb0acee`, and again on 2026-11-29 by merging `origin/master` (see below).
+
+## Merge & build gotchas
+- Merging `origin/master` into fork `master` conflicts **add/add** on `.github/workflows/publish-nuget.yml`: the fork added that file in `6096a34`, while upstream got its own copy through the PR #2 merge and changed it in `bec00d8` / `207bab4`.
+  Resolution: take the upstream version (`git checkout origin/master -- .github/workflows/publish-nuget.yml`) — it is a strict superset (8.0.x + 10 SDKs, `dotnet test` before packing, packs all three packages and pushes them one by one). `sonarcloud.yml` and `sonar-project.properties` are identical on both sides.
+- The **first** `dotnet build src/ServiceMq.slnx -c Release` right after a fast-forward can fail with ~68 `CS0246` errors in `ServiceMq.SharpCoreDb` (`IMessageStore`, `IAsyncMessageStore`, `StorageArea`, `DurabilityMode`, … not found) because stale `obj` assets are reused. Re-running the same build succeeds — not a source problem.
+- Every local build prints `Sonar: (…csproj) The analysis targets file not found: <repo>\.sonarqube\bin\targets\SonarQube.Integration.targets`. Harmless leftover of the Sonar scanner env hook; `.sonarqube/` is git-ignored.
 
 ## CI / GitHub Actions (on fork `master` and feature branch)
-- `.github/workflows/publish-nuget.yml` — uses `NUGET_API_KEY`; triggers `workflow_dispatch` + `v*` tags; `dotnet pack` `ServiceMq.SharpCoreDb` → `dotnet nuget push --skip-duplicate`. Gated by a `check-nuget-key` job.
-- `.github/workflows/sonarcloud.yml` — uses `SONAR_TOKEN`; triggers `pull_request` (base master), `push` master, `workflow_dispatch`. Scanner: org `mpcoredeveloper`, projectKey `MPCoreDeveloper_ServiceMq` (from `.sonarqube/out/sonar-project.properties`).
+- `.github/workflows/publish-nuget.yml` — uses `NUGET_API_KEY`; triggers `workflow_dispatch` + `v*` tags. Since the 2026-11-29 sync it runs `dotnet test` on the solution, packs `ServiceMq`, `ServiceMq.Sqlite` and `ServiceMq.SharpCoreDb` into `artifacts/`, and pushes each with `--skip-duplicate`. Gated by a `check-nuget-key` job.
+- `.github/workflows/sonarcloud.yml` — uses `SONAR_TOKEN`; triggers `pull_request` (base master), `push` master, `workflow_dispatch`. Scanner: org `mpcoredeveloper`, projectKey `MPCoreDeveloper_ServiceMq` (settings in the root `sonar-project.properties`).
 - Workflow gotcha: **GitHub Actions does not allow `secrets` in job-level `if`** ("Unrecognized named-value: 'secrets'", run fails with 0 jobs / no logs). Fixed with a check-job → `needs.<id>.outputs` gate (commit `db7eb1d`).
 
 ## Current incidents / service status
-- **SonarCloud is DOWN / under maintenance** as of 2026-09-13 ~07:55Z: `https://sonarcloud.io/api/server/version` returned **503 ServiceUnavailable**; scanner begin fails with "Pre-processing failed. Exit code: 1". **Retry Sonar runs later — do not change workflow config for this.**
-- Sonar run failures observed 2026-09-13 on fork (`db7eb1d` dispatched + `6096a34` master push) are purely the outage.
+- SonarCloud is **healthy again** (verified 2026-11-29: `https://sonarcloud.io/api/server/version` → `8.0.0.118423`), so the 2026-09-13 503 outage is over; the scanner configuration was never changed because of it.
+- No tag-driven release has ever run on the fork, and no fork publish run is needed while upstream ships versions from its own `master`.
