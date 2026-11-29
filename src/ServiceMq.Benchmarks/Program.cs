@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -5,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using ServiceMq;
+using SharpCoreDB;
+using SharpCoreDB.Interfaces;
 
 namespace ServiceMq.Benchmarks
 {
@@ -25,15 +29,18 @@ namespace ServiceMq.Benchmarks
         private const int DeleteCount = 500;
         private const int PurgeRows = 500;
         private const string BenchmarkPassword = "servicemq-benchmark-master-password";
+        private const string SharpEngineOption = "--sharpcoredb-engine=";
 
-        public static void Main()
+        public static void Main(string[] args)
         {
+            var sharpConfig = ResolveSharpConfig(args);
             Console.WriteLine("ServiceMq Storage Provider Benchmark (SQLite vs SharpCoreDB)");
             Console.WriteLine($"  OS:        {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
             Console.WriteLine($"  Runtime:   {RuntimeInformation.FrameworkDescription} ({RuntimeInformation.ProcessArchitecture})");
             Console.WriteLine($"  CPU:       {Environment.ProcessorCount} logical processors");
             Console.WriteLine($"  Method:    median of {Samples} samples per operation, fixtures rebuilt per sample,");
             Console.WriteLine($"             both providers run sequentially in this one process");
+            Console.WriteLine($"  SCDB mode: {DescribeSharpConfig(sharpConfig)}");
             Console.WriteLine();
 
             var sqliteRoot = Path.Combine(Path.GetTempPath(), "ServiceMq.Benchmarks", "sqlite-" + Guid.NewGuid().ToString("N"));
@@ -48,9 +55,11 @@ namespace ServiceMq.Benchmarks
                     Run("SQLite (net8.0 provider, unencrypted)", sqlite);
                 }
 
-                using (var sharp = new SharpCoreDbMessageStore(sharpRoot, BenchmarkPassword))
+                using (var sharp = sharpConfig == null
+                    ? new SharpCoreDbMessageStore(sharpRoot, BenchmarkPassword)
+                    : new SharpCoreDbMessageStore(sharpRoot, BenchmarkPassword, sharpConfig))
                 {
-                    Run("SharpCoreDB (net11.0, AES-256-GCM payload encryption)", sharp);
+                    Run("SharpCoreDB (net11.0, " + DescribeSharpConfig(sharpConfig) + ", AES-256-GCM payload encryption)", sharp);
                 }
             }
             finally
@@ -67,6 +76,37 @@ namespace ServiceMq.Benchmarks
             Console.WriteLine("encryption overhead is included in these numbers, so write-side rows are not");
             Console.WriteLine("comparing equivalent work.");
         }
+
+        /// <summary>
+        /// Optional engine selection for A/B runs:
+        /// <c>--sharpcoredb-engine=default|columnar|pagebased</c>. With no argument the provider's
+        /// own default is used (the legacy variable-length layout), so the reported numbers stay
+        /// comparable with earlier releases. <c>pagebased</c> needs an explicit
+        /// <see cref="DatabaseConfig"/> because SharpCoreDB's <c>Auto</c> no longer selects it.
+        /// </summary>
+        private static DatabaseConfig? ResolveSharpConfig(string[] args)
+        {
+            var option = args.FirstOrDefault(a => a.StartsWith(SharpEngineOption, StringComparison.OrdinalIgnoreCase));
+            if (option == null) return null;
+
+            var value = option.Substring(SharpEngineOption.Length).Trim();
+            switch (value.ToLowerInvariant())
+            {
+                case "default": return null;
+                case "columnar": return new DatabaseConfig();
+                case "pagebased": return new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased };
+                default:
+                    throw new ArgumentException(
+                        "Unknown " + SharpEngineOption + "'" + value + "'. Use default, columnar or pagebased.", nameof(args));
+            }
+        }
+
+        private static string DescribeSharpConfig(DatabaseConfig? config) =>
+            config == null
+                ? "provider default (legacy variable-length)"
+                : config.StorageEngineType == StorageEngineType.PageBased
+                    ? "pagebased engine (opt-in)"
+                    : "columnar fixed-width (engine default)";
 
         private static void Run(string title, IMessageStore store)
         {
@@ -219,7 +259,7 @@ namespace ServiceMq.Benchmarks
         private static void Measure(string name, int iterations, Action<int> action) =>
             Measure(name, iterations, null, action);
 
-        private static void Measure(string name, int iterations, Action<int> setup, Action<int> action)
+        private static void Measure(string name, int iterations, Action<int>? setup, Action<int> action)
         {
             var elapsed = new List<double>(Samples);
             for (int sample = 0; sample < Samples; sample++)

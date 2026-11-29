@@ -731,6 +731,63 @@ namespace ServiceMq.Tests.SharpCoreDb
         }
 
         /// <summary>
+        /// Compaction swaps the active table for a new generation and drops the old one, and the
+        /// replacement inherits the engine configuration. A PageBased store therefore has to keep
+        /// working across that swap — including the deletes that triggered it — and across the
+        /// reopen that follows, where the generation is resolved from the manifest.
+        /// </summary>
+        [Fact]
+        public void PageBasedEngine_Compaction_SurvivesReopen()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            var config = new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased };
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    store.CompactionMinimumTombstones = 8;
+                    for (var i = 0; i < 20; i++)
+                        store.Write(StorageArea.Outgoing, $"k{i:D2}.omq", $"v{i}", DurabilityMode.Buffered);
+                    store.Flush();
+
+                    // 12 tombstones >= 8 and >= 8 live rows: compaction runs on the 12th delete.
+                    for (var i = 0; i < 12; i++)
+                        store.Delete(StorageArea.Outgoing, $"k{i:D2}.omq");
+
+                    Assert.Equal("queue_items_g1", ActiveTable(root));
+                    Assert.Equal(8, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal("v12", store.Read(StorageArea.Outgoing, "k12.omq").Value);
+                    Assert.False(store.Contains(StorageArea.Outgoing, "k11.omq"));
+                }
+
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    Assert.Equal(8, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal("v12", store.Read(StorageArea.Outgoing, "k12.omq").Value);
+                    Assert.False(store.Contains(StorageArea.Outgoing, "k11.omq"));
+                    Assert.Equal(new[] { "queue_items_g1" }, TableNames(root));
+
+                    // The compacted generation keeps accepting the provider's row updates.
+                    store.Delete(StorageArea.Outgoing, "k19.omq");
+                    store.Write(StorageArea.Outgoing, "k00.omq", "again", DurabilityMode.FlushToDisk);
+                    Assert.Equal(8, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal("again", store.Read(StorageArea.Outgoing, "k00.omq").Value);
+                }
+
+                // The previous generation must not leave its data files behind. A page-based table
+                // stores its rows in "<name>.pages", not in "<name>.dat", which is the only
+                // generation file the compaction cleanup used to delete.
+                var leftoverGenerationFiles = Directory.GetFiles(root)
+                    .Select(Path.GetFileName)
+                    .Where(name => name != null && name.StartsWith("queue_items.", StringComparison.Ordinal))
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToArray();
+                Assert.Empty(leftoverGenerationFiles);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
         /// The async surface is a cancellation-aware wrapper over the synchronous store: a
         /// canceled token must throw before touching storage and must leave the instance (and
         /// the engine handle) usable afterwards.

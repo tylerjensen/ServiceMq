@@ -83,6 +83,29 @@ were measured on that workload (same machine/environment as the benchmark below)
   no longer selects it through `StorageEngineType.Auto`, and this provider's tombstones and
   moves are row updates.
 
+Re-measured against **SharpCoreDB 2.2.0** with package 8.0.0 (same machine as the table below,
+median of 3 samples, `dotnet run --project src/ServiceMq.Benchmarks -- --sharpcoredb-engine=…`):
+
+| Operation | Legacy variable-length (current default) | PageBased (opt-in) |
+|---|---|---|
+| Write (`FlushToDisk`) | 176 ops/sec | **202 ops/sec** |
+| Write (buffered + 1 flush) | 2,441 ops/sec | **114,421 ops/sec** |
+| Read | 93,017 ops/sec | **472,183 ops/sec** |
+| Contains | 5.7M ops/sec | **6.4M ops/sec** |
+| Append to existing (`FlushToDisk`) | 168 ops/sec | **200 ops/sec** |
+| Move (Outgoing → DeadLetter) | 87 ops/sec | **99 ops/sec** |
+| Delete | 178 ops/sec | **203 ops/sec** |
+| Purge (per row) | 2,424 rows/sec | **208,003 rows/sec** |
+| GetStatistics | 5,005 ops/sec | 5,069 ops/sec |
+
+PageBased leads on every measured operation, so it is a legitimate opt-in — yet the default is
+unchanged, deliberately: SharpCoreDB itself still labels PageBased "not yet OLTP-ready" and no
+longer auto-selects it; changing the default alters the on-disk layout of brand-new stores (the
+manifest's `"engine": "fast"` marker would need a second value so existing stores keep reopening
+with the layout they were created with); and PageBased durability under an abrupt process kill
+has not been verified. `PageBasedEngine_SurvivesReopen` and
+`PageBasedEngine_Compaction_SurvivesReopen` cover correctness, not crash consistency.
+
 Brand-new store directories therefore default to the legacy variable-length layout. The choice
 is recorded in the store manifest (`"engine": "fast"`) and every reopen reuses the recorded
 layout, so stores survive restarts. Existing stores created by 7.1.0 / SharpCoreDB 1.9.3 have
@@ -201,6 +224,7 @@ The projects are `net11.0`-only, so the .NET 11 SDK is required to build `src/Se
 dotnet build src/ServiceMq.slnx -c Release
 dotnet test src/ServiceMq.Tests.SharpCoreDb -c Release
 dotnet run --project src/ServiceMq.Benchmarks -c Release
+dotnet run --project src/ServiceMq.Benchmarks -c Release -- --sharpcoredb-engine=pagebased
 ```
 
 Both test projects use xunit.v3 through the VSTest adapter, so plain `dotnet test` works. That is deliberate: xunit.v3 defaults to the Microsoft Testing Platform runner, and on the .NET 11 SDK MTP requires a repository-wide `global.json` opt-in that applies to every test project at once. Setting `IsTestingPlatformApplication` to `false` in each test `.csproj` keeps the choice per project and leaves the .NET 11 requirement scoped to this package.
