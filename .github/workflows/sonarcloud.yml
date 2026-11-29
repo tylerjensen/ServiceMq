@@ -10,7 +10,7 @@ on:
       - master
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
   JDK_VERSION: '17'
 
 jobs:
@@ -53,7 +53,9 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
+          dotnet-version: |
+            8.0.x
+            ${{ env.DOTNET_VERSION }}
 
       - name: Cache SonarCloud packages
         uses: actions/cache@v4

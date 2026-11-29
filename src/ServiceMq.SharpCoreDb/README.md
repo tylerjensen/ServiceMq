@@ -4,7 +4,16 @@ A [SharpCoreDB](https://github.com/MPCoreDeveloper/SharpCoreDB) storage provider
 
 ServiceMq stores queue state behind `IMessageStore`, and ships several implementations: files (the default), memory, SQLite, and this one. They are interchangeable — pick whichever fits your deployment. This package exists so SharpCoreDB is available as a choice; it is not a recommended replacement for the SQLite or file providers.
 
-> **Requires .NET 10.0.** The SharpCoreDB NuGet package (currently `2.0.0.3`) targets `net10.0` (C# 14) only. Use `ServiceMq.Sqlite` or the built-in file store for `netstandard2.0` / `net8.0` consumers.
+> **Requires .NET 11.0.** The SharpCoreDB NuGet package (currently `2.2.0`) targets `net11.0` (C# 15) only. Use `ServiceMq.Sqlite` or the built-in file store for `netstandard2.0` / `net8.0` consumers, and stay on package 7.4.0 (SharpCoreDB `2.0.0.3`) if you must run on .NET 10.
+
+## Upgrade: .NET 11 and SharpCoreDB 2.2.0 (package 8.0.0)
+
+`ServiceMq.SharpCoreDb` **8.0.0** targets `net11.0` and pins SharpCoreDB **2.2.0**, because
+SharpCoreDB 2.1.0 and later ship a `net11.0` assembly only — the net10.0 / C# 14 line stays on
+the 2.0.0.x packages. It is a major version because .NET 10 support is dropped; applications
+that must stay on .NET 10 keep using 7.4.0 with SharpCoreDB 2.0.0.3. No public API, store
+format (`v1`), or durability behavior changed, and stores written by earlier releases open
+unmodified.
 
 ## Upgrade: SharpCoreDB 2.0.0.2 engine (package 7.1.1)
 
@@ -50,7 +59,7 @@ The upgrade is **fully backwards compatible**:
 - Downgrading a store that has been written under 2.0.0.2 back to a pre-2.0 engine is **not**
   supported (the engine documents the same policy for databases that contain commit-time
   tombstone markers), so back up before rolling back a deployment.
-- The package still targets `net10.0` only and still requires a master password.
+- At 7.1.1 the package still targeted `net10.0` only and still requires a master password.
 
 ### Engine mode used for new stores
 
@@ -182,7 +191,7 @@ What the numbers say:
 
 ## Building and testing
 
-The projects are `net10.0`-only, so the .NET 10 SDK is required to build `src/ServiceMq.slnx`. It still compiles the `netstandard2.0` / `net8.0` targets of ServiceMq and ServiceMq.Sqlite normally — shipped package targets are unchanged.
+The projects are `net11.0`-only, so the .NET 11 SDK is required to build `src/ServiceMq.slnx`. It still compiles the `netstandard2.0` / `net8.0` targets of ServiceMq and ServiceMq.Sqlite normally — shipped package targets are unchanged.
 
 ```
 dotnet build src/ServiceMq.slnx -c Release
@@ -190,7 +199,7 @@ dotnet test src/ServiceMq.Tests.SharpCoreDb -c Release
 dotnet run --project src/ServiceMq.Benchmarks -c Release
 ```
 
-Both test projects use xunit.v3 through the VSTest adapter, so plain `dotnet test` works. That is deliberate: xunit.v3 defaults to the Microsoft Testing Platform runner, and on the .NET 10 SDK MTP requires a repository-wide `global.json` opt-in that applies to every test project at once. Setting `IsTestingPlatformApplication` to `false` in each test `.csproj` keeps the choice per project and leaves the .NET 10 requirement scoped to this package.
+Both test projects use xunit.v3 through the VSTest adapter, so plain `dotnet test` works. That is deliberate: xunit.v3 defaults to the Microsoft Testing Platform runner, and on the .NET 11 SDK MTP requires a repository-wide `global.json` opt-in that applies to every test project at once. Setting `IsTestingPlatformApplication` to `false` in each test `.csproj` keeps the choice per project and leaves the .NET 11 requirement scoped to this package.
 
 The SharpCoreDB test project includes fault-injection tests: an internal `IQueueTable` seam (visible via `InternalsVisibleTo`) lets tests throw at exact points inside `Move`, `Delete`, `Purge`, and `Write`, tamper with stored envelopes, and force compaction on small tables.
 
@@ -198,5 +207,5 @@ The SharpCoreDB test project includes fault-injection tests: an internal `IQueue
 
 - **SharpCoreDB repository:** <https://github.com/MPCoreDeveloper/SharpCoreDB>
 - **SharpCoreDB 2.0.0.2 release notes (engine changes & numbers):** [`docs/2.0.0.2_WHAT_CHANGED.md`](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/2.0.0.2_WHAT_CHANGED.md)
-- **NuGet package:** [`SharpCoreDB`](https://www.nuget.org/packages/SharpCoreDB) — pinned to `2.0.0.3` (package 7.2.0; 7.1.1 shipped against `2.0.0.2`, 7.1.0 against `1.9.3`). Update the version in the `.csproj` when a newer release ships.
+- **NuGet package:** [`SharpCoreDB`](https://www.nuget.org/packages/SharpCoreDB) — pinned to `2.2.0` (package 8.0.0; 7.2.0–7.4.0 shipped against `2.0.0.3`, 7.1.1 against `2.0.0.2`, 7.1.0 against `1.9.3`). Update the version in the `.csproj` when a newer release ships.
 - **Engine issues found during implementation:** [`docs/sharpcoredb-known-issues.md`](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/sharpcoredb-known-issues.md)

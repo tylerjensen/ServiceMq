@@ -50,7 +50,7 @@ namespace ServiceMq.Benchmarks
 
                 using (var sharp = new SharpCoreDbMessageStore(sharpRoot, BenchmarkPassword))
                 {
-                    Run("SharpCoreDB (net10.0, AES-256-GCM payload encryption)", sharp);
+                    Run("SharpCoreDB (net11.0, AES-256-GCM payload encryption)", sharp);
                 }
             }
             finally
