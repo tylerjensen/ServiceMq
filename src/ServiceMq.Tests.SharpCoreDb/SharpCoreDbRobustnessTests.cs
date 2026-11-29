@@ -936,6 +936,12 @@ namespace ServiceMq.Tests.SharpCoreDb
                 Before?.Invoke("Flush", null);
                 Inner.Flush();
             }
+
+            public void SaveSchema()
+            {
+                Before?.Invoke("SaveSchema", null);
+                Inner.SaveSchema();
+            }
         }
     }
 }

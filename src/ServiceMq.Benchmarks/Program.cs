@@ -45,7 +45,7 @@ namespace ServiceMq.Benchmarks
             Console.WriteLine($"  App volume: {appVolume.Name.TrimEnd('\\')} ({appVolume.DriveFormat})" +
                 (string.Equals(appVolume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase)
                     ? string.Empty
-                    : "  <-- non-NTFS: SharpCoreDB's per-flush metadata save is much slower here; run from a local NTFS volume"));
+                    : "  <-- non-NTFS: SharpCoreDB's IDatabase.Flush() metadata save is ~7x slower here; ServiceMq no longer calls it per operation, but engine-level numbers are skewed"));
             Console.WriteLine();
 
             var sqliteRoot = Path.Combine(Path.GetTempPath(), "ServiceMq.Benchmarks", "sqlite-" + Guid.NewGuid().ToString("N"));

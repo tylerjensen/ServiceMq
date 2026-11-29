@@ -81,46 +81,54 @@ were measured on that workload (same machine/environment as the benchmark below)
   but **SharpCoreDB 2.2.0 rebuilds the primary-key index on reopen**, and
   `PageBasedEngine_SurvivesReopen` now pins that.
 
-Re-measured for **8.0.0** on the reference machine (12 logical cores, .NET 11.0.0, NTFS volume,
-median of 3 samples, `dotnet run --project src/ServiceMq.Benchmarks -- --sharpcoredb-engine=…`).
+Re-measured for **8.0.0** on the reference machine (12 logical cores, .NET 11.0.0, local NTFS
+volume, median of 3 samples, `dotnet run --project src/ServiceMq.Benchmarks -- --sharpcoredb-engine=…`).
 The 7.4.0 column is the same benchmark built from the previous release (net10.0, SharpCoreDB
 2.0.0.3), so the upgrade comparison is apples to apples:
 
 | Operation | 7.4.0 (net10.0, SharpCoreDB 2.0.0.3) | 8.0.0 default (net11.0, SharpCoreDB 2.2.0) | 8.0.0 PageBased (opt-in) |
 |---|---|---|---|
-| Write (`FlushToDisk`) | 1,238 ops/sec | **1,368 ops/sec** | 825 ops/sec |
-| Write (buffered + 1 flush) | 1,926 ops/sec | 2,254 ops/sec | **74,147 ops/sec** |
-| Read | **132,592 ops/sec** | 102,291 ops/sec | **281,725 ops/sec** |
-| Contains | 4.51M ops/sec | **5.30M ops/sec** | 2.90M ops/sec |
-| Append to existing (`FlushToDisk`) | **1,334 ops/sec** | 1,301 ops/sec | 555 ops/sec |
-| Move (Outgoing → DeadLetter) | 659 ops/sec | **669 ops/sec** | 315 ops/sec |
-| Delete | **1,375 ops/sec** | 1,346 ops/sec | 631 ops/sec |
-| Purge (per row) | 2,202 rows/sec | 2,194 rows/sec | **132,184 rows/sec** |
-| GetStatistics | 3,772 ops/sec | **4,795 ops/sec** | 1,251 ops/sec |
+| Write (`FlushToDisk`) | 1,238 ops/sec | **2,271 ops/sec** | 2,138 ops/sec |
+| Write (buffered + 1 flush) | 1,926 ops/sec | 2,278 ops/sec | **120,980 ops/sec** |
+| Read | **132,592 ops/sec** | 101,616 ops/sec | **490,099 ops/sec** |
+| Contains | 4.51M ops/sec | 4.88M ops/sec | **6.62M ops/sec** |
+| Append to existing (`FlushToDisk`) | 1,334 ops/sec | **2,157 ops/sec** | 1,807 ops/sec |
+| Move (Outgoing → DeadLetter) | 659 ops/sec | **1,102 ops/sec** | 1,051 ops/sec |
+| Delete | 1,375 ops/sec | **2,182 ops/sec** | 2,142 ops/sec |
+| Purge (per row) | 2,202 rows/sec | 2,202 rows/sec | **250,250 rows/sec** |
+| GetStatistics | 3,772 ops/sec | 4,342 ops/sec | **4,955 ops/sec** |
 
-**Upgrading 7.4.0 → 8.0.0 is a wash on throughput:** durable single-row writes are ~10 % faster,
-buffered writes ~17 % faster, `Contains` ~18 % and `GetStatistics` ~27 % faster, while point reads
-are ~23 % slower. The reason to upgrade is the framework line (SharpCoreDB 2.2.0 on .NET 11), not
-raw speed — and 7.4.0 stays the right choice for .NET 10 deployments.
+**Where the 8.0.0 win comes from: the provider stopped rewriting the database metadata per
+operation.** Up to 7.4.0 the table wrapper's `Flush()` called `IDatabase.Flush()`, and SharpCoreDB's
+`Database.Flush()` serializes the schema of every table to JSON and rewrites `meta.dat`
+*unconditionally* — on every `DurabilityMode.FlushToDisk` write, append, move and delete. 8.0.0
+flushes only the table's storage engine for row durability and persists the schema
+(`IDatabase.Flush()`) once at open and once per compaction. That is why every durable operation is
+~1.6–1.8× faster than 7.4.0 while the data path is unchanged — and it also removed a filesystem
+cliff (see the note below).
 
-**PageBased is a shape-dependent trade, not a free win.** It is dramatically faster for batched or
-read-mostly work (buffered writes 33×, point reads 2.8×, purge 60×) and slower for every single-row
-durable operation (write 0.6×, append 0.43×, move 0.47×, delete 0.47×) and for `GetStatistics`
-(0.26×), because this provider's tombstones and moves are row updates. That is why it stays an
-opt-in and the default stays the legacy variable-length layout: SharpCoreDB still labels PageBased
+**Page reads are the one regression, and it is a deliberate engine default.** SharpCoreDB 2.2.0
+turns `DatabaseConfig.EnableAtRestRecordEncryption` **on** (2.0.0.x defaulted to off), so every read
+decrypts the record envelope. Measured in isolation on the same store: 84,296 reads/sec with it on
+versus **139,825 reads/sec** with it off — the 40 % gap. It is not free protection to drop: with the
+engine's record encryption on, the queue key names, areas and timestamps are encrypted too; with it
+off they are plaintext on disk (payloads stay sealed by this provider either way). Callers who want
+the 7.x posture and the read throughput pass
+`new DatabaseConfig { AutoFixedWidthRecords = false, EnableAtRestRecordEncryption = false }`.
+
+**PageBased is now close to parity on single-row durable work and far ahead on everything batched
+or read-mostly** (buffered writes 53×, point reads 4.8×, purge 114×, `Contains` 1.36×), so it is a
+serious option rather than a trade-off. It still stays an opt-in: SharpCoreDB labels PageBased
 "not yet OLTP-ready" and no longer auto-selects it, changing the default would alter the on-disk
-layout of new stores (the manifest's `"engine": "fast"` marker would need a second value so
-existing stores reopen with the layout they were created with), and PageBased durability under an
-abrupt process kill is unverified — the two PageBased tests cover correctness, not crash
-consistency.
+layout of new stores (the manifest's `"engine": "fast"` marker would need a second value so existing
+stores reopen with the layout they were created with), and PageBased durability under an abrupt
+process kill is unverified — the two PageBased tests cover correctness, not crash consistency.
 
-> **The benchmark environment matters for SharpCoreDB.** 2.2.0 performs a metadata save on every
-> durable flush: cheap on NTFS, roughly 7× more expensive on ReFS. The identical 8.0.0 binary run
-> from a ReFS volume reports ~171 durable writes/sec instead of ~1,368, and the older 2.0.0.3 build
-> is not affected — so a ReFS working directory looks like a 8.0.0 regression that is really a
-> filesystem cost. Run the benchmark binary from a local NTFS volume (it prints its `App volume`
-> and warns when that is not NTFS), and keep queues on NTFS for durable-write-heavy workloads until
-> that SharpCoreDB cost is addressed.
+> **Benchmark environment still matters for the engine itself.** SharpCoreDB's `IDatabase.Flush()`
+> (the full metadata save) is roughly 7× more expensive on ReFS than on NTFS, and so is any workload
+> that calls it in a loop — the engine's own SQL/metadata benchmarks included. 8.0.0 no longer pays
+> that cost per queue operation, so ServiceMq is fine on ReFS, but run the benchmark binary from a
+> local NTFS volume when comparing engine numbers (it prints its `App volume`).
 
 Brand-new store directories therefore default to the legacy variable-length layout. The choice
 is recorded in the store manifest (`"engine": "fast"`) and every reopen reuses the recorded

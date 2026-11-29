@@ -239,7 +239,9 @@ namespace ServiceMq
                 cipher = new AesGcm(payloadKey, TagLength);
                 CryptographicOperations.ZeroMemory(payloadKey);
 
-                table.Flush();
+                // Persists meta.dat once, so a reopen can find the table. Per-operation durability
+                // uses table.Flush() (storage engine only) and must not rewrite the metadata.
+                table.SaveSchema();
 
                 lockStream = lockFile;
                 serviceProvider = provider;
@@ -730,7 +732,7 @@ namespace ServiceMq
                         ["modified_ticks"] = GetInt64(row, "modified_ticks")
                     });
                 }
-                next.Flush();
+                next.SaveSchema();
             }
             catch
             {
