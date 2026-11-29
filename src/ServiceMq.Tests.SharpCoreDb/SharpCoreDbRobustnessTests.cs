@@ -70,7 +70,7 @@ namespace ServiceMq.Tests.SharpCoreDb
         }
 
         [Fact]
-        public void Manifest_RecordsFastEngineMarker_ForNewDefaultStore()
+        public void Manifest_RecordsPageBasedMarker_ForNewDefaultStore()
         {
             var root = SharpCoreDbStorageTests.NewRoot();
             try
@@ -78,14 +78,68 @@ namespace ServiceMq.Tests.SharpCoreDb
                 using (var store = Open(root))
                     store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
 
-                // The default new-store engine mode (legacy variable-length records) must be
-                // recorded so reopening reuses the same mode instead of silently reading an
-                // empty table under a different engine.
+                // The default new-store engine (PageBased) must be recorded so reopening reuses the
+                // same engine instead of silently reading an empty table under a different one.
                 var json = JsonNode.Parse(File.ReadAllText(Path.Combine(root, ManifestFile)))!;
-                Assert.Equal("fast", (string)json["engine"]!);
+                Assert.Equal("pagebased", (string)json["engine"]!);
+
+                // A page-based table keeps its rows in "<name>.pages"; the variable-length layout
+                // uses "<name>.dat". The file is the observable proof of which engine opened.
+                Assert.True(File.Exists(Path.Combine(root, "queue_items.pages")),
+                    "expected a page-based table file; files: " +
+                    string.Join(", ", Directory.GetFiles(root).Select(Path.GetFileName)));
 
                 using var reopened = Open(root);
                 Assert.Equal("payload", reopened.Read(StorageArea.Outgoing, "a.omq").Value);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// Stores written before the PageBased switch carry the legacy <c>"fast"</c> marker — that is
+        /// every 7.x store created on the new-store default, plus the unreleased 8.0.0 builds. They
+        /// must keep reopening with the variable-length layout: the engine is chosen from the config
+        /// at open, so mapping the marker to the wrong config would silently read an empty table.
+        /// </summary>
+        [Fact]
+        public void LegacyFastMarker_ReopensWithTheVariableLengthLayout()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password,
+                    new DatabaseConfig { AutoFixedWidthRecords = false }))
+                {
+                    store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
+                }
+
+                // Simulate a store written by the previous default: an explicit config writes no
+                // marker, so add the legacy one by hand.
+                EditManifest(root, json => json["engine"] = "fast");
+                Assert.False(File.Exists(Path.Combine(root, "queue_items.pages")),
+                    "the variable-length layout must not create a page-based table file");
+
+                using var reopened = Open(root);
+                Assert.Equal("payload", reopened.Read(StorageArea.Outgoing, "a.omq").Value);
+                Assert.Equal(new[] { "a.omq" }, reopened.GetKeys(StorageArea.Outgoing).ToArray());
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>An unknown engine marker must be rejected, never guessed.</summary>
+        [Fact]
+        public void UnknownEngineMarker_IsRejected()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = Open(root))
+                    store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
+
+                EditManifest(root, json => json["engine"] = "nonsense");
+
+                var ex = Assert.Throws<NotSupportedException>(() => Open(root));
+                Assert.Contains("nonsense", ex.Message);
             }
             finally { SharpCoreDbStorageTests.Cleanup(root); }
         }
@@ -643,10 +697,10 @@ namespace ServiceMq.Tests.SharpCoreDb
                     Assert.Equal("payload", store.Read(StorageArea.Outgoing, "a.omq").Value);
                 }
 
-                // An explicit config is not the provider's fast new-store default, so the
-                // manifest must not advertise the "fast" engine marker for this store.
+                // An explicit config is recorded as "no marker": the caller owns the engine choice,
+                // so nothing about this store's layout is pinned for a config-less reopen.
                 var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(root, ManifestFile)))!;
-                Assert.NotEqual("fast", (string?)manifest["engine"]?.GetValue<string>());
+                Assert.Null((string?)manifest["engine"]?.GetValue<string>());
 
                 using (var store = new SharpCoreDbMessageStore(root, Password, new DatabaseConfig()))
                 {

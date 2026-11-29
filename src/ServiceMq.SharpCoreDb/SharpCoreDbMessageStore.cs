@@ -129,30 +129,44 @@ namespace ServiceMq
         internal int CompactionMinimumTombstones { get; set; } = 4096;
 
         /// <summary>
-        /// Engine configuration used for <b>brand-new</b> store directories when the caller does
-        /// not pass a <see cref="DatabaseConfig"/>. On the measured ServiceMq workload the
-        /// fastest <em>correct</em> SharpCoreDB 2.0.0.2 mode is the legacy variable-length record
-        /// layout (<see cref="DatabaseConfig.AutoFixedWidthRecords"/> = <see langword="false"/>):
-        /// it keeps the 1.9.3-era record format this provider was written for and measures several
-        /// times faster than the fixed-width columnar default for the queue's single-row
-        /// insert/update/read/delete pattern, while still running on the hardened 2.0 engine.
-        /// (The PageBased engine is faster in a single session and, since SharpCoreDB 2.2.0, its
-        /// primary-key index survives a reopen, so it is a working opt-in — but the engine
-        /// documents its UPDATE path at ~26K ops/sec versus ~245K on the fixed-width columnar
-        /// path, and this provider's tombstones and moves are row updates, so it is not used as
-        /// the default.) Existing store directories keep whatever layout created them
-        /// (the engine persists the per-table record format), which preserves backwards
-        /// compatibility with stores written by 7.1.0 / SharpCoreDB 1.9.3. Callers can override
-        /// this for any store by passing an explicit <see cref="DatabaseConfig"/> (for example
-        /// <c>new DatabaseConfig()</c> for the engine's fixed-width default) to the constructor.
+        /// Engine configuration used for <b>brand-new</b> store directories when the caller does not
+        /// pass a <see cref="DatabaseConfig"/>: the <b>PageBased</b> engine.
+        /// <para>
+        /// Measured on this provider's workload (5,000 ops, median of 3, NTFS, SharpCoreDB 2.2.0,
+        /// package 8.0.0): PageBased is at parity with the legacy variable-length layout on
+        /// single-row durable work (2,138 vs 2,271 writes/sec, 1,807 vs 2,157 appends, 1,051 vs
+        /// 1,102 moves, 2,142 vs 2,182 deletes) and far ahead on everything batched or read-mostly
+        /// (120,980 vs 2,278 buffered writes, 490,099 vs 101,616 point reads, 250,250 vs 2,202
+        /// purge rows/sec, 6.62M vs 4.88M contains). Crash consistency for this engine is covered by
+        /// the process-kill tests.
+        /// </para>
+        /// <para>
+        /// Existing store directories keep whatever layout created them: the <c>"pagebased"</c>
+        /// marker reopens with this config, the legacy <c>"fast"</c> marker (written by the
+        /// unreleased 8.0.0 builds before this switch) reopens with the variable-length layout, and
+        /// a store without a marker (created by 7.1.0 / SharpCoreDB 1.9.3) keeps the neutral engine
+        /// defaults. Callers can always override by passing an explicit <see cref="DatabaseConfig"/>.
+        /// </para>
         /// </summary>
         private static DatabaseConfig DefaultNewStoreConfig() => new()
+        {
+            StorageEngineType = StorageEngineType.PageBased
+        };
+
+        /// <summary>
+        /// The new-store default of the 7.x line and of the 8.0.0 builds before the PageBased
+        /// switch: the legacy variable-length record layout this provider was written for.
+        /// </summary>
+        private static DatabaseConfig LegacyVariableLengthConfig() => new()
         {
             AutoFixedWidthRecords = false
         };
 
-        /// <summary>Manifest marker for stores created on the fast new-store default.</summary>
+        /// <summary>Manifest marker for stores created on the legacy variable-length default.</summary>
         private const string EngineMarkerFast = "fast";
+
+        /// <summary>Manifest marker for stores created on the PageBased default.</summary>
+        private const string EngineMarkerPageBased = "pagebased";
 
         /// <param name="databasePath">Directory that holds the SharpCoreDB database.</param>
         /// <param name="masterPassword">
@@ -163,12 +177,13 @@ namespace ServiceMq
         /// </param>
         /// <param name="config">
         /// Optional SharpCoreDB engine configuration. When <see langword="null"/>, a brand-new
-        /// store directory uses the provider's fast default (the legacy variable-length record
-        /// layout — see <see cref="DatabaseConfig.AutoFixedWidthRecords"/>) and an existing store
-        /// reopens with whatever layout created it (recorded in the store manifest). Pass an
-        /// explicit <see cref="DatabaseConfig"/> (for instance
-        /// <c>new DatabaseConfig { AutoFixedWidthRecords = true }</c>) to choose a different
-        /// engine mode; the value is applied to new and existing stores alike.
+        /// store directory uses the provider default (the PageBased engine — see
+        /// <see cref="DefaultNewStoreConfig"/>) and an existing store reopens with whatever layout
+        /// created it (recorded in the store manifest). Pass an explicit
+        /// <see cref="DatabaseConfig"/> (for instance
+        /// <c>new DatabaseConfig { AutoFixedWidthRecords = false }</c> for the legacy
+        /// variable-length layout) to choose a different engine mode; the value is applied to new
+        /// and existing stores alike.
         /// </param>
         public SharpCoreDbMessageStore(string databasePath, string masterPassword)
             : this(databasePath, masterPassword, null, null)
@@ -215,10 +230,11 @@ namespace ServiceMq
                 // Engine mode: an explicit DatabaseConfig always wins. Otherwise the layout the
                 // store was created with must be reused on every open (SharpCoreDB's storage
                 // engine selection is driven by the config, so a mismatched reopen can silently
-                // read an empty table). A brand-new store directory gets the fast new-store
-                // default and records it in the manifest; a store whose manifest carries that
-                // marker reopens the same way; stores created by 7.1.0 / SharpCoreDB 1.9.3 (no
-                // marker) keep the neutral engine defaults so the persisted legacy layout decides.
+                // read an empty table). A brand-new store directory gets the current default
+                // (PageBased) and records it in the manifest; a store whose manifest carries a
+                // marker reopens with that marker's layout ("pagebased" or the legacy "fast");
+                // stores created by 7.1.0 / SharpCoreDB 1.9.3 (no marker) keep the neutral engine
+                // defaults so the persisted legacy layout decides.
                 var (effectiveConfig, engineMarker) = ResolveEngineConfig(config, loaded, DatabasePath);
 
                 // Directory mode. EnableBatchEncryption MUST be true: SharpCoreDB append
@@ -268,21 +284,26 @@ namespace ServiceMq
         private static (DatabaseConfig? Config, string? EngineMarker) ResolveEngineConfig(
             DatabaseConfig? config, StoreManifest? loaded, string databasePath)
         {
-            string? engineMarker = null;
-            var effectiveConfig = config;
-            if (effectiveConfig == null)
-            {
-                if (string.Equals(loaded?.Engine, EngineMarkerFast, StringComparison.Ordinal))
-                {
-                    effectiveConfig = DefaultNewStoreConfig();
-                }
-                else if (loaded == null && IsNewStoreDirectory(databasePath))
-                {
-                    effectiveConfig = DefaultNewStoreConfig();
-                    engineMarker = EngineMarkerFast;
-                }
-            }
-            return (effectiveConfig, engineMarker);
+            // An explicit config always wins: the caller owns the engine choice for new and existing
+            // stores alike.
+            if (config != null) return (config, null);
+
+            // Otherwise the layout the store was created with has to be reused, because SharpCoreDB
+            // selects its engine from the config at open and a mismatched reopen can silently read an
+            // empty table.
+            if (string.Equals(loaded?.Engine, EngineMarkerPageBased, StringComparison.Ordinal))
+                return (DefaultNewStoreConfig(), null);
+
+            if (string.Equals(loaded?.Engine, EngineMarkerFast, StringComparison.Ordinal))
+                return (LegacyVariableLengthConfig(), null);
+
+            // A brand-new directory gets the current default and records it.
+            if (loaded == null && IsNewStoreDirectory(databasePath))
+                return (DefaultNewStoreConfig(), EngineMarkerPageBased);
+
+            // A store from the 7.1.0 / SharpCoreDB 1.9.3 line has no marker: keep the neutral engine
+            // defaults so the persisted legacy layout decides.
+            return (null, null);
         }
 
         public IReadOnlyList<string> GetKeys(StorageArea area)
@@ -984,7 +1005,8 @@ namespace ServiceMq
         /// <summary>
         /// Returns true when the directory has no SharpCoreDB database yet (no directory-mode
         /// <c>meta.dat</c>) and no ServiceMq store manifest — i.e. this open is creating a brand
-        /// new store. The fast new-store engine default is applied only in that case.
+        /// new store. The engine default described on <see cref="DefaultNewStoreConfig"/> is applied
+        /// only in that case.
         /// </summary>
         private static bool IsNewStoreDirectory(string databasePath) =>
             !File.Exists(Path.Combine(databasePath, "meta.dat")) &&
@@ -1033,7 +1055,9 @@ namespace ServiceMq
                     throw new InvalidDataException("The ServiceMq store manifest at " + manifestPath + " has an invalid iteration count.");
                 if (existing.DecodeSalt().Length != SaltLength)
                     throw new InvalidDataException("The ServiceMq store manifest at " + manifestPath + " has an invalid salt; expected " + SaltLength + " bytes.");
-                if (existing.Engine is not null && existing.Engine != EngineMarkerFast)
+                if (existing.Engine is not null &&
+                    existing.Engine != EngineMarkerFast &&
+                    existing.Engine != EngineMarkerPageBased)
                     throw new NotSupportedException(
                         "The ServiceMq store at '" + databasePath + "' was created with engine '" + existing.Engine +
                         "', which is not supported by this version of ServiceMq.SharpCoreDb.");
@@ -1187,9 +1211,10 @@ namespace ServiceMq
             public string? Table { get; set; }
 
             /// <summary>
-            /// Optional engine marker written for stores created by this package with the fast
-            /// new-store default (legacy variable-length records). Absent on stores created by
-            /// 7.1.0 / SharpCoreDB 1.9.3 or when the caller supplied an explicit
+            /// Optional engine marker recording which layout created the store: <c>"pagebased"</c>
+            /// for the current new-store default, <c>"fast"</c> for the legacy variable-length
+            /// default the 7.x line and the pre-switch 8.0.0 builds used. Absent on stores created
+            /// by 7.1.0 / SharpCoreDB 1.9.3 or when the caller supplied an explicit
             /// <see cref="DatabaseConfig"/>. Reopening must use the same configuration the store
             /// was created with, so a null <see cref="DatabaseConfig"/> maps back through this field.
             /// </summary>

@@ -12,7 +12,7 @@ namespace ServiceMq.Tests.SharpCoreDb.CrashHost
     /// completed <see cref="DurabilityMode.FlushToDisk"/> operation survives an abrupt process
     /// death (no Dispose, no graceful close, no finalizers).
     /// <para>
-    /// Usage: <c>ServiceMq.Tests.SharpCoreDb.CrashHost &lt;storePath&gt; &lt;complete|looping&gt; &lt;default|pagebased&gt; [rows]</c>
+    /// Usage: <c>ServiceMq.Tests.SharpCoreDb.CrashHost &lt;storePath&gt; &lt;complete|looping&gt; &lt;default|legacy|pagebased&gt; [rows]</c>
     /// </para>
     /// <para>
     /// Keep <see cref="Key"/> and <see cref="Payload"/> in sync with the test that reads the store
@@ -38,9 +38,12 @@ namespace ServiceMq.Tests.SharpCoreDb.CrashHost
             var engine = args[2];
             var rows = args.Length > 3 ? int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : 200;
 
-            var config = engine == "pagebased"
-                ? new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased }
-                : null;
+            var config = engine switch
+            {
+                "legacy" => new DatabaseConfig { AutoFixedWidthRecords = false },
+                "pagebased" => new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased },
+                _ => null   // provider default
+            };
 
             var store = config == null
                 ? new SharpCoreDbMessageStore(storePath, Password)

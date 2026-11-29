@@ -71,9 +71,11 @@ were measured on that workload (same machine/environment as the benchmark below)
 - The 2.x **fixed-width columnar default is slower than 1.9.3 for this access pattern**
   (~600 vs ~1,900 buffered writes/sec; ~300 vs ~2,300 purge rows/sec on the reference machine).
 - The **legacy variable-length record layout** (`AutoFixedWidthRecords = false`) keeps the
-  record format this provider was written for and is the fastest *correct* mode: buffered
-  writes ~2,300/sec, purge ~1,100 rows/sec, reads ~150K/sec — back at or above the 1.9.3
-  numbers while running on the hardened 2.0 engine.
+  record format this provider was written for and was the fastest *correct* mode on the 2.0
+  engine: buffered writes ~2,300/sec, purge ~1,100 rows/sec, reads ~150K/sec — back at or above
+  the 1.9.3 numbers. It was the new-store default up to 8.0.0; from 8.0.0 PageBased is the
+  default (see the measurement below), and this layout stays for existing stores and as an
+  explicit opt-in.
 - The **page-based** engine is the fastest mode for batched and read-mostly work (buffered writes,
   point reads, purge) but slower than the variable-length layout on every single-row durable
   operation — see the measurement below. Earlier releases documented a broken reopen —
@@ -116,17 +118,13 @@ off they are plaintext on disk (payloads stay sealed by this provider either way
 the 7.x posture and the read throughput pass
 `new DatabaseConfig { AutoFixedWidthRecords = false, EnableAtRestRecordEncryption = false }`.
 
-**PageBased is now close to parity on single-row durable work and far ahead on everything batched
-or read-mostly** (buffered writes 53×, point reads 4.8×, purge 114×, `Contains` 1.36×), so it is a
-serious option rather than a trade-off. It still stays an opt-in: SharpCoreDB labels PageBased
-"not yet OLTP-ready" and no longer auto-selects it, and changing the default would alter the on-disk
-layout of new stores (the manifest's `"engine": "fast"` marker would need a second value so existing
-stores reopen with the layout they were created with). Crash consistency is no longer an open
-question for either engine: `CompletedDurableWrites_SurviveAProcessKill` and
-`KilledMidWrite_LeavesAReadableStoreWithoutTornRows` kill a **real process** (no Dispose, no flush,
-no graceful close) for both the default and the PageBased engine, then reopen and verify — the first
-requires every returned durable write to be present, the second requires the store to reopen with a
-consistent index, intact payloads and no torn record.
+**PageBased is the default for brand-new stores from 8.0.0.** It is at parity with the legacy
+variable-length layout on single-row durable work and far ahead on everything batched or
+read-mostly (buffered writes 53×, point reads 4.8×, purge 114×, `Contains` 1.36×), and its crash
+consistency is covered by the process-kill tests below. SharpCoreDB itself still labels PageBased
+"not yet OLTP-ready" and no longer auto-selects it, so this is a deliberate provider decision,
+recorded per store in the manifest as `"engine": "pagebased"`; pass an explicit `DatabaseConfig`
+to choose another layout. Existing stores are unaffected — see the next section.
 
 > **Benchmark environment still matters for the engine itself.** SharpCoreDB's `IDatabase.Flush()`
 > (the full metadata save) is roughly 7× more expensive on ReFS than on NTFS, and so is any workload
@@ -134,19 +132,28 @@ consistent index, intact payloads and no torn record.
 > that cost per queue operation, so ServiceMq is fine on ReFS, but run the benchmark binary from a
 > local NTFS volume when comparing engine numbers (it prints its `App volume`).
 
-Brand-new store directories therefore default to the legacy variable-length layout. The choice
-is recorded in the store manifest (`"engine": "fast"`) and every reopen reuses the recorded
-layout, so stores survive restarts. Existing stores created by 7.1.0 / SharpCoreDB 1.9.3 have
-no marker and keep the exact behaviour they had before. The mode is **configurable**: pass an
-explicit `DatabaseConfig` to any constructor to override it (new and existing stores alike):
+Every store records the layout that created it in the manifest, and each reopen reuses that recorded
+layout — the engine is chosen from the configuration at open, so a mismatched reopen would silently
+read an empty table:
+
+| Manifest `engine` | Written by | Reopens with |
+|---|---|---|
+| `"pagebased"` | 8.0.0 and later, new store directories | the PageBased engine |
+| `"fast"` | the 7.x line and the pre-switch 8.0.0 builds | the legacy variable-length layout |
+| absent | 7.1.0 / SharpCoreDB 1.9.3, or any store opened with an explicit `DatabaseConfig` | the neutral engine defaults, so the persisted layout decides |
+
+Upgrading an existing 7.x store therefore keeps its exact on-disk layout and behaviour. The mode is
+**configurable**: pass an explicit `DatabaseConfig` to any constructor to override it (new and
+existing stores alike) — that is also how a *new* store stays on the legacy layout:
 
 ```csharp
-// The engine's own 2.x default (fixed-width columnar) for newly created tables.
-var store = new SharpCoreDbMessageStore(path, masterPassword, new DatabaseConfig());
-
-// Explicit page-based engine: fastest in-session, slower for the row updates this provider makes.
-var pageStore = new SharpCoreDbMessageStore(path, masterPassword,
+// 8.0.0 default for new stores (explicit form of passing no config at all).
+var store = new SharpCoreDbMessageStore(path, masterPassword,
     new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased });
+
+// The previous default: legacy variable-length records.
+var legacyStore = new SharpCoreDbMessageStore(path, masterPassword,
+    new DatabaseConfig { AutoFixedWidthRecords = false });
 ```
 
 > If you supply a custom `DatabaseConfig` that changes the storage mode, pass the **same
@@ -176,7 +183,7 @@ The master password is required and has no default. It opens the SharpCoreDB dat
 
 | File | Purpose |
 |---|---|
-| `servicemq-store.json` | Store manifest: format version, key-derivation parameters, the per-store salt, the active table generation, and (for stores created from 7.1.1 on the fast default) the engine-mode marker. **Losing it loses every payload** — back it up with the data. |
+| `servicemq-store.json` | Store manifest: format version, key-derivation parameters, the per-store salt, the active table generation, and the engine-mode marker (`pagebased` / `fast`, see "Engine mode used for new stores"). **Losing it loses every payload** — back it up with the data. |
 | `servicemq.lock` | Ownership lock, held open for the life of the store. |
 | `queue_items*.dat`, `meta.dat`, `.salt` | SharpCoreDB's own files. |
 
@@ -252,6 +259,7 @@ The projects are `net11.0`-only, so the .NET 11 SDK is required to build `src/Se
 dotnet build src/ServiceMq.slnx -c Release
 dotnet test src/ServiceMq.Tests.SharpCoreDb -c Release
 dotnet run --project src/ServiceMq.Benchmarks -c Release
+dotnet run --project src/ServiceMq.Benchmarks -c Release -- --sharpcoredb-engine=legacy
 dotnet run --project src/ServiceMq.Benchmarks -c Release -- --sharpcoredb-engine=pagebased
 ```
 

@@ -98,12 +98,18 @@ surface, and every provider constructor are unchanged, so stores written by earl
 and run unmodified; the trade-off is that the provider now requires .NET 11 — stay on 7.4.0
 (SharpCoreDB 2.0.0.3, `net10.0`) if you must run on .NET 10.
 
-Package 7.1.1 moved the provider to the **SharpCoreDB 2.0.0.2** engine (the performance-first
-2.x line) as an in-place, backwards-compatible upgrade: existing stores created by
-7.1.0 / SharpCoreDB 1.9.3 open and run unchanged, and no code changes are required. Brand-new
-store directories default to the fastest storage mode measured for this provider's workload
-(the legacy variable-length record layout) and record that choice in the store manifest; the
-storage mode is configurable per store through the `DatabaseConfig` constructor parameter.
+**New stores use the PageBased engine from 8.0.0** (recorded as `"engine": "pagebased"` in the
+store manifest). Existing stores keep the layout that created them — `"fast"` (the 7.x and
+pre-switch 8.0.0 default, variable-length records) reopens with that layout, and a store with no
+marker keeps the neutral engine defaults. Measured on NTFS: PageBased is at parity on single-row
+durable operations and 53× faster on buffered writes, 4.8× on point reads and 114× on purge.
+
+Fresh new-store directories default to the **PageBased** engine (recorded in the manifest as
+`"engine": "pagebased"`); stores created by earlier releases keep the layout that made them, so
+upgrading never changes an existing store's on-disk format. Measurements, the marker table and the
+opt-out (`new DatabaseConfig { AutoFixedWidthRecords = false }` for the legacy variable-length
+layout, or any other `DatabaseConfig`) are in the package README; the older 7.1.1 / 2.0.0.2 notes
+below are kept as history.
 
 See the package README (`docs/sharpcoredb-provider.md` inside the nupkg, or
 `src/ServiceMq.SharpCoreDb/README.md` in the repository) for the format, the ownership

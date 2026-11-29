@@ -24,7 +24,7 @@ namespace ServiceMq.Tests.SharpCoreDb
         private const int Rows = 200;
         private const int MinimumLoopingRows = 20;
 
-        public static TheoryData<string> Engines => new() { "default", "pagebased" };
+        public static TheoryData<string> Engines => new() { "default", "legacy" };
 
         /// <summary>
         /// Every row whose durable write returned must be present after the process is killed
@@ -92,9 +92,12 @@ namespace ServiceMq.Tests.SharpCoreDb
         }
 
         private static SharpCoreDbMessageStore Open(string root, string engine) =>
-            engine == "pagebased"
-                ? new SharpCoreDbMessageStore(root, Password, new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased })
-                : new SharpCoreDbMessageStore(root, Password);
+            engine switch
+            {
+                "legacy" => new SharpCoreDbMessageStore(root, Password, new DatabaseConfig { AutoFixedWidthRecords = false }),
+                "pagebased" => new SharpCoreDbMessageStore(root, Password, new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased }),
+                _ => new SharpCoreDbMessageStore(root, Password)   // provider default (PageBased)
+            };
 
         // Must match CrashHost.Program.Key/Payload. Duplicated on purpose: the test only needs the
         // host executable and does not link its assembly.

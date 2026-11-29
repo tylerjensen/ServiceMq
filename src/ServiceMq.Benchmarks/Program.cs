@@ -85,8 +85,9 @@ namespace ServiceMq.Benchmarks
         /// <summary>
         /// Optional engine selection for A/B runs:
         /// <c>--sharpcoredb-engine=default|columnar|pagebased</c>. With no argument the provider's
-        /// own default is used (the legacy variable-length layout), so the reported numbers stay
-        /// comparable with earlier releases. <c>pagebased</c> needs an explicit
+        /// own default is used (PageBased), so the reported numbers stay
+        /// comparable with earlier releases. <c>legacy</c> selects the variable-length layout the
+        /// 7.x line used, <c>pagebased</c> needs an explicit
         /// <see cref="DatabaseConfig"/> because SharpCoreDB's <c>Auto</c> no longer selects it.
         /// </summary>
         private static DatabaseConfig? ResolveSharpConfig(string[] args)
@@ -98,20 +99,23 @@ namespace ServiceMq.Benchmarks
             switch (value.ToLowerInvariant())
             {
                 case "default": return null;
+                case "legacy": return new DatabaseConfig { AutoFixedWidthRecords = false };
                 case "columnar": return new DatabaseConfig();
                 case "pagebased": return new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased };
                 default:
                     throw new ArgumentException(
-                        "Unknown " + SharpEngineOption + "'" + value + "'. Use default, columnar or pagebased.", nameof(args));
+                        "Unknown " + SharpEngineOption + "'" + value + "'. Use default, legacy, columnar or pagebased.", nameof(args));
             }
         }
 
         private static string DescribeSharpConfig(DatabaseConfig? config) =>
             config == null
-                ? "provider default (legacy variable-length)"
+                ? "provider default (pagebased)"
                 : config.StorageEngineType == StorageEngineType.PageBased
-                    ? "pagebased engine (opt-in)"
-                    : "columnar fixed-width (engine default)";
+                    ? "pagebased engine"
+                    : config.AutoFixedWidthRecords
+                        ? "columnar fixed-width (engine default)"
+                        : "legacy variable-length";
 
         private static void Run(string title, IMessageStore store)
         {
