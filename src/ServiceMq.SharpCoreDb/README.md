@@ -74,10 +74,14 @@ were measured on that workload (same machine/environment as the benchmark below)
   record format this provider was written for and is the fastest *correct* mode: buffered
   writes ~2,300/sec, purge ~1,100 rows/sec, reads ~150K/sec — back at or above the 1.9.3
   numbers while running on the hardened 2.0 engine.
-- The **page-based** engine measured even faster in a single session (buffered writes
-  ~200K/sec, reads ~750K/sec) but its primary-key index is not rebuilt on reopen —
-  `ITable.FindByPrimaryKey` returns `null` after a restart while a full scan still sees the
-  rows — so the provider does not use it as the default.
+- The **page-based** engine is the fastest mode in a single session (buffered writes ~200K/sec,
+  reads ~750K/sec, measured on the 2.0 engine). Earlier releases documented a broken reopen —
+  `ITable.FindByPrimaryKey` returned `null` after a restart while a full scan still saw the
+  rows — but **SharpCoreDB 2.2.0 rebuilds the primary-key index on reopen**, and the
+  `PageBasedEngine_SurvivesReopen` test now pins that. It is still not the default: the engine
+  documents PageBased `UPDATE` at ~26K ops/sec versus ~245K on the fixed-width columnar path,
+  no longer selects it through `StorageEngineType.Auto`, and this provider's tombstones and
+  moves are row updates.
 
 Brand-new store directories therefore default to the legacy variable-length layout. The choice
 is recorded in the store manifest (`"engine": "fast"`) and every reopen reuses the recorded
@@ -89,7 +93,7 @@ explicit `DatabaseConfig` to any constructor to override it (new and existing st
 // The engine's own 2.x default (fixed-width columnar) for newly created tables.
 var store = new SharpCoreDbMessageStore(path, masterPassword, new DatabaseConfig());
 
-// Explicit page-based engine (fast in-session; see the reopen caveat above).
+// Explicit page-based engine: fastest in-session, slower for the row updates this provider makes.
 var pageStore = new SharpCoreDbMessageStore(path, masterPassword,
     new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased });
 ```

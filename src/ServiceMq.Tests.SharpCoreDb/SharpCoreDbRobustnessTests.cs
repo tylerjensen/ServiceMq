@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB;
+using SharpCoreDB.Interfaces;
 using Xunit;
 
 namespace ServiceMq.Tests.SharpCoreDb
@@ -682,6 +683,49 @@ namespace ServiceMq.Tests.SharpCoreDb
                 using var reopened = new SharpCoreDbMessageStore(root, Password,
                     new DatabaseConfig { EnableBatchEncryption = false });
                 Assert.Equal(secret, reopened.Read(StorageArea.Outgoing, "s.omq").Value);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// SharpCoreDB 2.0.0.x did not rebuild the PageBased primary-key index on reopen:
+        /// <c>FindByPrimaryKey</c> returned <see langword="null"/> after a restart while a full
+        /// scan still saw the rows, which is why the provider README described PageBased as
+        /// in-session only. SharpCoreDB 2.2.0 rebuilds the index (verified 2026-11-29), so a
+        /// caller who opts into PageBased gets a store that survives a restart like any other.
+        /// This pins that, so a future engine regression cannot silently lose rows for callers
+        /// who opted in.
+        /// </summary>
+        [Fact]
+        public void PageBasedEngine_SurvivesReopen()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            var config = new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased };
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    store.Write(StorageArea.Outgoing, "a.omq", "alpha", DurabilityMode.FlushToDisk);
+                    store.Write(StorageArea.Outgoing, "b.omq", "bravo", DurabilityMode.FlushToDisk);
+                    store.Write(StorageArea.Outgoing, "c.omq", "charlie", DurabilityMode.FlushToDisk);
+                    store.Delete(StorageArea.Outgoing, "c.omq");
+                    store.Move(StorageArea.Outgoing, StorageArea.DeadLetter, "b.omq");
+                }
+
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    Assert.Equal(new[] { "a.omq" }, store.GetKeys(StorageArea.Outgoing).ToArray());
+                    Assert.Equal(new[] { "b.omq" }, store.GetKeys(StorageArea.DeadLetter).ToArray());
+                    Assert.Equal("alpha", store.Read(StorageArea.Outgoing, "a.omq").Value);
+                    Assert.Equal("bravo", store.Read(StorageArea.DeadLetter, "b.omq").Value);
+                    Assert.False(store.Contains(StorageArea.Outgoing, "c.omq"));
+                    Assert.Equal(1, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal(1, store.GetStatistics(StorageArea.DeadLetter).Count);
+
+                    // Writes after the reopen must keep working on the same page-based table.
+                    store.Write(StorageArea.Outgoing, "d.omq", "delta", DurabilityMode.FlushToDisk);
+                    Assert.Equal("delta", store.Read(StorageArea.Outgoing, "d.omq").Value);
+                }
             }
             finally { SharpCoreDbStorageTests.Cleanup(root); }
         }

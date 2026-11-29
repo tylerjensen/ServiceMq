@@ -136,9 +136,11 @@ namespace ServiceMq
         /// it keeps the 1.9.3-era record format this provider was written for and measures several
         /// times faster than the fixed-width columnar default for the queue's single-row
         /// insert/update/read/delete pattern, while still running on the hardened 2.0 engine.
-        /// (The PageBased engine measured even faster in one session but its primary-key index is
-        /// not rebuilt on reopen — <c>FindByPrimaryKey</c> returns null after a reopen — so it is
-        /// not used as the default.) Existing store directories keep whatever layout created them
+        /// (The PageBased engine is faster in a single session and, since SharpCoreDB 2.2.0, its
+        /// primary-key index survives a reopen, so it is a working opt-in — but the engine
+        /// documents its UPDATE path at ~26K ops/sec versus ~245K on the fixed-width columnar
+        /// path, and this provider's tombstones and moves are row updates, so it is not used as
+        /// the default.) Existing store directories keep whatever layout created them
         /// (the engine persists the per-table record format), which preserves backwards
         /// compatibility with stores written by 7.1.0 / SharpCoreDB 1.9.3. Callers can override
         /// this for any store by passing an explicit <see cref="DatabaseConfig"/> (for example
