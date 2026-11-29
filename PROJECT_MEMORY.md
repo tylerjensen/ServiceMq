@@ -24,6 +24,12 @@ Last updated: 2026-11-29.
 - `ServiceMq` (core) shows the same gap: 7.0.0, 7.1.0, 7.4.0 — no 7.2.0 / 7.3.0.
 - `Authors: MPCoreDeveloper` in the catalog is still only the csproj `<Authors>` tag, NOT ownership.
 
+## Dependency baseline (2026-11-29)
+- Pinned versions after the package sweep: `Newtonsoft.Json` 13.0.4 and `ServiceWire` 7.0.0 (both already newest), `Microsoft.Data.Sqlite` **10.0.15** (newest with a `netstandard2.0` group — 11.0.0 is `net10.0`-only and cannot be used while `ServiceMq.Sqlite` targets `netstandard2.0;net8.0`), `SharpCoreDB` **2.2.0**, `Microsoft.NET.Test.Sdk` **18.12.0**, `xunit.v3` **4.0.3**, `xunit.runner.visualstudio` **4.0.1**.
+- **`ServiceMq.SharpCoreDb` now targets `net11.0`** (was `net10.0`) and is versioned **8.0.0** (was 7.4.0), because SharpCoreDB 2.1.0 and later ship a `net11.0` assembly only; the `net10.0` / C# 14 line stays on the 2.0.0.x packages. `ServiceMq.Benchmarks` and `ServiceMq.Tests.SharpCoreDb` follow to `net11.0`; `ServiceMq` and `ServiceMq.Sqlite` keep `netstandard2.0;net8.0`.
+- Consequences: **8.0.0 is not on nuget.org** — 7.4.0 stays the newest published SharpCoreDb package and the last one that runs on .NET 10. CI `DOTNET_VERSION` is `11.0.x` in both workflows, and the Sonar workflow also installs `8.0.x` because `ServiceMq.Tests` is `net8.0`. Publishing 8.0.0 needs the nuget.org ownership question below resolved first.
+- Verified after the sweep: `dotnet build src/ServiceMq.slnx -c Release` = 0 warnings / 0 errors; `dotnet test` = 63 passed (net8.0) + 43 passed (net11.0); `dotnet pack` produces `ServiceMq.SharpCoreDb.8.0.0.nupkg` with `lib/net11.0` and a `SharpCoreDB 2.2.0` dependency.
+
 ## Releases & PRs
 - **PR #2** — https://github.com/tylerjensen/ServiceMq/pull/2 (`MPCoreDeveloper:feature/sharpcoredb-provider` → `master`): **MERGED** by `tylerje` on 2026-09-13T13:14:50Z as `6d27109` "Merge pull request #2 from MPCoreDeveloper/feature/sharpcoredb-provider" (8 commits, 38 files, +2317 / −384). It carried:
   - `0001e37` SharpCoreDB **2.0.0.2** engine (package 7.1.1)
