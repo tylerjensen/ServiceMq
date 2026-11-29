@@ -74,37 +74,53 @@ were measured on that workload (same machine/environment as the benchmark below)
   record format this provider was written for and is the fastest *correct* mode: buffered
   writes ~2,300/sec, purge ~1,100 rows/sec, reads ~150K/sec — back at or above the 1.9.3
   numbers while running on the hardened 2.0 engine.
-- The **page-based** engine is the fastest mode in a single session (buffered writes ~200K/sec,
-  reads ~750K/sec, measured on the 2.0 engine). Earlier releases documented a broken reopen —
-  `ITable.FindByPrimaryKey` returned `null` after a restart while a full scan still saw the
-  rows — but **SharpCoreDB 2.2.0 rebuilds the primary-key index on reopen**, and the
-  `PageBasedEngine_SurvivesReopen` test now pins that. It is still not the default: the engine
-  documents PageBased `UPDATE` at ~26K ops/sec versus ~245K on the fixed-width columnar path,
-  no longer selects it through `StorageEngineType.Auto`, and this provider's tombstones and
-  moves are row updates.
+- The **page-based** engine is the fastest mode for batched and read-mostly work (buffered writes,
+  point reads, purge) but slower than the variable-length layout on every single-row durable
+  operation — see the measurement below. Earlier releases documented a broken reopen —
+  `ITable.FindByPrimaryKey` returned `null` after a restart while a full scan still saw the rows —
+  but **SharpCoreDB 2.2.0 rebuilds the primary-key index on reopen**, and
+  `PageBasedEngine_SurvivesReopen` now pins that.
 
-Re-measured against **SharpCoreDB 2.2.0** with package 8.0.0 (same machine as the table below,
-median of 3 samples, `dotnet run --project src/ServiceMq.Benchmarks -- --sharpcoredb-engine=…`):
+Re-measured for **8.0.0** on the reference machine (12 logical cores, .NET 11.0.0, NTFS volume,
+median of 3 samples, `dotnet run --project src/ServiceMq.Benchmarks -- --sharpcoredb-engine=…`).
+The 7.4.0 column is the same benchmark built from the previous release (net10.0, SharpCoreDB
+2.0.0.3), so the upgrade comparison is apples to apples:
 
-| Operation | Legacy variable-length (current default) | PageBased (opt-in) |
-|---|---|---|
-| Write (`FlushToDisk`) | 176 ops/sec | **202 ops/sec** |
-| Write (buffered + 1 flush) | 2,441 ops/sec | **114,421 ops/sec** |
-| Read | 93,017 ops/sec | **472,183 ops/sec** |
-| Contains | 5.7M ops/sec | **6.4M ops/sec** |
-| Append to existing (`FlushToDisk`) | 168 ops/sec | **200 ops/sec** |
-| Move (Outgoing → DeadLetter) | 87 ops/sec | **99 ops/sec** |
-| Delete | 178 ops/sec | **203 ops/sec** |
-| Purge (per row) | 2,424 rows/sec | **208,003 rows/sec** |
-| GetStatistics | 5,005 ops/sec | 5,069 ops/sec |
+| Operation | 7.4.0 (net10.0, SharpCoreDB 2.0.0.3) | 8.0.0 default (net11.0, SharpCoreDB 2.2.0) | 8.0.0 PageBased (opt-in) |
+|---|---|---|---|
+| Write (`FlushToDisk`) | 1,238 ops/sec | **1,368 ops/sec** | 825 ops/sec |
+| Write (buffered + 1 flush) | 1,926 ops/sec | 2,254 ops/sec | **74,147 ops/sec** |
+| Read | **132,592 ops/sec** | 102,291 ops/sec | **281,725 ops/sec** |
+| Contains | 4.51M ops/sec | **5.30M ops/sec** | 2.90M ops/sec |
+| Append to existing (`FlushToDisk`) | **1,334 ops/sec** | 1,301 ops/sec | 555 ops/sec |
+| Move (Outgoing → DeadLetter) | 659 ops/sec | **669 ops/sec** | 315 ops/sec |
+| Delete | **1,375 ops/sec** | 1,346 ops/sec | 631 ops/sec |
+| Purge (per row) | 2,202 rows/sec | 2,194 rows/sec | **132,184 rows/sec** |
+| GetStatistics | 3,772 ops/sec | **4,795 ops/sec** | 1,251 ops/sec |
 
-PageBased leads on every measured operation, so it is a legitimate opt-in — yet the default is
-unchanged, deliberately: SharpCoreDB itself still labels PageBased "not yet OLTP-ready" and no
-longer auto-selects it; changing the default alters the on-disk layout of brand-new stores (the
-manifest's `"engine": "fast"` marker would need a second value so existing stores keep reopening
-with the layout they were created with); and PageBased durability under an abrupt process kill
-has not been verified. `PageBasedEngine_SurvivesReopen` and
-`PageBasedEngine_Compaction_SurvivesReopen` cover correctness, not crash consistency.
+**Upgrading 7.4.0 → 8.0.0 is a wash on throughput:** durable single-row writes are ~10 % faster,
+buffered writes ~17 % faster, `Contains` ~18 % and `GetStatistics` ~27 % faster, while point reads
+are ~23 % slower. The reason to upgrade is the framework line (SharpCoreDB 2.2.0 on .NET 11), not
+raw speed — and 7.4.0 stays the right choice for .NET 10 deployments.
+
+**PageBased is a shape-dependent trade, not a free win.** It is dramatically faster for batched or
+read-mostly work (buffered writes 33×, point reads 2.8×, purge 60×) and slower for every single-row
+durable operation (write 0.6×, append 0.43×, move 0.47×, delete 0.47×) and for `GetStatistics`
+(0.26×), because this provider's tombstones and moves are row updates. That is why it stays an
+opt-in and the default stays the legacy variable-length layout: SharpCoreDB still labels PageBased
+"not yet OLTP-ready" and no longer auto-selects it, changing the default would alter the on-disk
+layout of new stores (the manifest's `"engine": "fast"` marker would need a second value so
+existing stores reopen with the layout they were created with), and PageBased durability under an
+abrupt process kill is unverified — the two PageBased tests cover correctness, not crash
+consistency.
+
+> **The benchmark environment matters for SharpCoreDB.** 2.2.0 performs a metadata save on every
+> durable flush: cheap on NTFS, roughly 7× more expensive on ReFS. The identical 8.0.0 binary run
+> from a ReFS volume reports ~171 durable writes/sec instead of ~1,368, and the older 2.0.0.3 build
+> is not affected — so a ReFS working directory looks like a 8.0.0 regression that is really a
+> filesystem cost. Run the benchmark binary from a local NTFS volume (it prints its `App volume`
+> and warns when that is not NTFS), and keep queues on NTFS for durable-write-heavy workloads until
+> that SharpCoreDB cost is addressed.
 
 Brand-new store directories therefore default to the legacy variable-length layout. The choice
 is recorded in the store manifest (`"engine": "fast"`) and every reopen reuses the recorded

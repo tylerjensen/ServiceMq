@@ -40,7 +40,12 @@ namespace ServiceMq.Benchmarks
             Console.WriteLine($"  CPU:       {Environment.ProcessorCount} logical processors");
             Console.WriteLine($"  Method:    median of {Samples} samples per operation, fixtures rebuilt per sample,");
             Console.WriteLine($"             both providers run sequentially in this one process");
-            Console.WriteLine($"  SCDB mode: {DescribeSharpConfig(sharpConfig)}");
+            Console.WriteLine($"  SharpCoreDB engine: {DescribeSharpConfig(sharpConfig)}");
+            var appVolume = new DriveInfo(Path.GetPathRoot(AppContext.BaseDirectory)!);
+            Console.WriteLine($"  App volume: {appVolume.Name.TrimEnd('\\')} ({appVolume.DriveFormat})" +
+                (string.Equals(appVolume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase)
+                    ? string.Empty
+                    : "  <-- non-NTFS: SharpCoreDB's per-flush metadata save is much slower here; run from a local NTFS volume"));
             Console.WriteLine();
 
             var sqliteRoot = Path.Combine(Path.GetTempPath(), "ServiceMq.Benchmarks", "sqlite-" + Guid.NewGuid().ToString("N"));
