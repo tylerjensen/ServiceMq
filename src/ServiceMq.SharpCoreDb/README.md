@@ -119,10 +119,14 @@ the 7.x posture and the read throughput pass
 **PageBased is now close to parity on single-row durable work and far ahead on everything batched
 or read-mostly** (buffered writes 53×, point reads 4.8×, purge 114×, `Contains` 1.36×), so it is a
 serious option rather than a trade-off. It still stays an opt-in: SharpCoreDB labels PageBased
-"not yet OLTP-ready" and no longer auto-selects it, changing the default would alter the on-disk
+"not yet OLTP-ready" and no longer auto-selects it, and changing the default would alter the on-disk
 layout of new stores (the manifest's `"engine": "fast"` marker would need a second value so existing
-stores reopen with the layout they were created with), and PageBased durability under an abrupt
-process kill is unverified — the two PageBased tests cover correctness, not crash consistency.
+stores reopen with the layout they were created with). Crash consistency is no longer an open
+question for either engine: `CompletedDurableWrites_SurviveAProcessKill` and
+`KilledMidWrite_LeavesAReadableStoreWithoutTornRows` kill a **real process** (no Dispose, no flush,
+no graceful close) for both the default and the PageBased engine, then reopen and verify — the first
+requires every returned durable write to be present, the second requires the store to reopen with a
+consistent index, intact payloads and no torn record.
 
 > **Benchmark environment still matters for the engine itself.** SharpCoreDB's `IDatabase.Flush()`
 > (the full metadata save) is roughly 7× more expensive on ReFS than on NTFS, and so is any workload
@@ -250,6 +254,11 @@ dotnet test src/ServiceMq.Tests.SharpCoreDb -c Release
 dotnet run --project src/ServiceMq.Benchmarks -c Release
 dotnet run --project src/ServiceMq.Benchmarks -c Release -- --sharpcoredb-engine=pagebased
 ```
+
+The crash-consistency tests launch `src/ServiceMq.Tests.SharpCoreDb.CrashHost` as a child process:
+the host writes durable rows and then waits, and the test kills it. That is deliberate — an
+in-process test cannot prove durability, because `Process.Kill()` would take the test runner with
+it. The host is a build dependency of the test project, so `dotnet test` on the solution is enough.
 
 Both test projects use xunit.v3 through the VSTest adapter, so plain `dotnet test` works. That is deliberate: xunit.v3 defaults to the Microsoft Testing Platform runner, and on the .NET 11 SDK MTP requires a repository-wide `global.json` opt-in that applies to every test project at once. Setting `IsTestingPlatformApplication` to `false` in each test `.csproj` keeps the choice per project and leaves the .NET 11 requirement scoped to this package.
 

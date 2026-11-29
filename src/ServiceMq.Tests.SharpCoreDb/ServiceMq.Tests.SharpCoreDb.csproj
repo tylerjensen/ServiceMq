@@ -34,6 +34,11 @@
   <ItemGroup>
     <ProjectReference Include="..\ServiceMq\ServiceMq.csproj" />
     <ProjectReference Include="..\ServiceMq.SharpCoreDb\ServiceMq.SharpCoreDb.csproj" />
+    <!--
+      Build dependency only: the crash-consistency tests launch this host as a child process and
+      would rather not link its assembly (the host is an executable, not a library).
+    -->
+    <ProjectReference Include="..\ServiceMq.Tests.SharpCoreDb.CrashHost\ServiceMq.Tests.SharpCoreDb.CrashHost.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>
