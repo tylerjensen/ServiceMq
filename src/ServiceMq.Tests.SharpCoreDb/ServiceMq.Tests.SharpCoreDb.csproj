@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <!--
-      net11.0 only: SharpCoreDB 2.2.0 ships a net11.0 assembly only, so the provider and its tests
+      net11.0 only: SharpCoreDB 2.1.0 and later ship a net11.0 assembly only, so the provider and its tests
       do too. This project is deliberately kept separate from ServiceMq.Tests (net8.0) so the
       .NET 11 requirement stays scoped to this package rather than being imposed repository
       wide through global.json.

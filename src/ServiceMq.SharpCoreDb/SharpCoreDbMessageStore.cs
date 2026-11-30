@@ -18,7 +18,7 @@ namespace ServiceMq
 {
     /// <summary>
     /// SharpCoreDB storage provider for ServiceMq. Requires .NET 11.0 because the
-    /// SharpCoreDB NuGet package (2.2.0) targets net11.0 only.
+    /// SharpCoreDB NuGet package (2.2.1) targets net11.0 only.
     /// <para>
     /// Uses SharpCoreDB <b>directory mode</b> with the direct <c>ITable</c> API. A single
     /// table holds all storage areas; the primary key is namespaced
@@ -132,7 +132,7 @@ namespace ServiceMq
         /// Engine configuration used for <b>brand-new</b> store directories when the caller does not
         /// pass a <see cref="DatabaseConfig"/>: the <b>PageBased</b> engine.
         /// <para>
-        /// Measured on this provider's workload (5,000 ops, median of 3, NTFS, SharpCoreDB 2.2.0,
+        /// Measured on this provider's workload (5,000 ops, median of 3, NTFS, SharpCoreDB 2.2.x,
         /// package 8.0.0): PageBased is at parity with the legacy variable-length layout on
         /// single-row durable work (2,138 vs 2,271 writes/sec, 1,807 vs 2,157 appends, 1,051 vs
         /// 1,102 moves, 2,142 vs 2,182 deletes) and far ahead on everything batched or read-mostly

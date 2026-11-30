@@ -4,7 +4,7 @@
     <OutputType>Exe</OutputType>
     <!--
       net11.0 to match ServiceMq.SharpCoreDb: this project references the provider, and
-      SharpCoreDB 2.2.0 ships a net11.0 assembly only.
+      SharpCoreDB 2.1.0 and later ship a net11.0 assembly only.
     -->
     <TargetFramework>net11.0</TargetFramework>
     <IsPackable>false</IsPackable>

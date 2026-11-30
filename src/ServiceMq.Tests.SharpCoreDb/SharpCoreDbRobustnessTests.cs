@@ -745,7 +745,8 @@ namespace ServiceMq.Tests.SharpCoreDb
         /// SharpCoreDB 2.0.0.x did not rebuild the PageBased primary-key index on reopen:
         /// <c>FindByPrimaryKey</c> returned <see langword="null"/> after a restart while a full
         /// scan still saw the rows, which is why the provider README described PageBased as
-        /// in-session only. SharpCoreDB 2.2.0 rebuilds the index (verified 2026-11-29), so a
+        /// in-session only. SharpCoreDB 2.2.x rebuilds the index (verified on 2.2.0, 2026-11-29,
+        /// and re-verified on 2.2.1, 2026-11-30), so a
         /// caller who opts into PageBased gets a store that survives a restart like any other.
         /// This pins that, so a future engine regression cannot silently lose rows for callers
         /// who opted in.

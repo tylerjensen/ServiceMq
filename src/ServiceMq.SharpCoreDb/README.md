@@ -4,11 +4,11 @@ A [SharpCoreDB](https://github.com/MPCoreDeveloper/SharpCoreDB) storage provider
 
 ServiceMq stores queue state behind `IMessageStore`, and ships several implementations: files (the default), memory, SQLite, and this one. They are interchangeable — pick whichever fits your deployment. This package exists so SharpCoreDB is available as a choice; it is not a recommended replacement for the SQLite or file providers.
 
-> **Requires .NET 11.0.** The SharpCoreDB NuGet package (currently `2.2.0`) targets `net11.0` (C# 15) only. Use `ServiceMq.Sqlite` or the built-in file store for `netstandard2.0` / `net8.0` consumers, and stay on package 7.4.0 (SharpCoreDB `2.0.0.3`) if you must run on .NET 10.
+> **Requires .NET 11.0.** The SharpCoreDB NuGet package (currently `2.2.1`) targets `net11.0` (C# 15) only. Use `ServiceMq.Sqlite` or the built-in file store for `netstandard2.0` / `net8.0` consumers, and stay on package 7.4.0 (SharpCoreDB `2.0.0.3`) if you must run on .NET 10.
 
-## Upgrade: .NET 11 and SharpCoreDB 2.2.0 (package 8.0.0)
+## Upgrade: .NET 11 and SharpCoreDB 2.2.x (package 8.0.0)
 
-`ServiceMq.SharpCoreDb` **8.0.0** targets `net11.0` and pins SharpCoreDB **2.2.0**, because
+`ServiceMq.SharpCoreDb` **8.0.0** targets `net11.0` and pins SharpCoreDB **2.2.1**, because
 SharpCoreDB 2.1.0 and later ship a `net11.0` assembly only — the net10.0 / C# 14 line stays on
 the 2.0.0.x packages. It is a major version because .NET 10 support is dropped; applications
 that must stay on .NET 10 keep using 7.4.0 with SharpCoreDB 2.0.0.3. No public API, store
@@ -80,7 +80,7 @@ were measured on that workload (same machine/environment as the benchmark below)
   point reads, purge) but slower than the variable-length layout on every single-row durable
   operation — see the measurement below. Earlier releases documented a broken reopen —
   `ITable.FindByPrimaryKey` returned `null` after a restart while a full scan still saw the rows —
-  but **SharpCoreDB 2.2.0 rebuilds the primary-key index on reopen**, and
+  but **SharpCoreDB 2.2.x rebuilds the primary-key index on reopen**, and
   `PageBasedEngine_SurvivesReopen` now pins that.
 
 Re-measured for **8.0.0** on the reference machine (12 logical cores, .NET 11.0.0, local NTFS
@@ -100,6 +100,16 @@ The 7.4.0 column is the same benchmark built from the previous release (net10.0,
 | Purge (per row) | 2,202 rows/sec | 2,202 rows/sec | **250,250 rows/sec** |
 | GetStatistics | 3,772 ops/sec | 4,342 ops/sec | **4,955 ops/sec** |
 
+**Re-verified on SharpCoreDB 2.2.1 (2026-11-30).** The engine bump 2.2.0 → 2.2.1 keeps the same
+`net11.0` assembly, package graph and public API, and required no provider change. The same benchmark
+re-run on this machine (this time from the ReFS workspace volume, which the provider no longer
+penalises) reported for the provider default (PageBased) 2,161 durable writes/sec, 127,422 buffered
+writes/sec, 403,138 reads/sec, 6.62M `Contains`/sec, 1,851 appends/sec, 1,072 moves/sec, 2,158
+deletes/sec, 254,712 purge rows/sec and 4,960 `GetStatistics`/sec; the legacy variable-length layout
+reported 2,474 / 2,481 / 104,525 / 4.88M / 2,306 / 1,201 / 2,442 / 2,460 / 5,015. Every number sits
+within run-to-run noise of the 2.2.0 table above, and both layouts pass the 54-test SharpCoreDB
+suite including the process-kill crash tests.
+
 **Where the 8.0.0 win comes from: the provider stopped rewriting the database metadata per
 operation.** Up to 7.4.0 the table wrapper's `Flush()` called `IDatabase.Flush()`, and SharpCoreDB's
 `Database.Flush()` serializes the schema of every table to JSON and rewrites `meta.dat`
@@ -107,9 +117,12 @@ operation.** Up to 7.4.0 the table wrapper's `Flush()` called `IDatabase.Flush()
 flushes only the table's storage engine for row durability and persists the schema
 (`IDatabase.Flush()`) once at open and once per compaction. That is why every durable operation is
 ~1.6–1.8× faster than 7.4.0 while the data path is unchanged — and it also removed a filesystem
-cliff (see the note below).
+cliff (see the note below). SharpCoreDB 2.2.1 fixed the same problem engine-side (issue #532,
+PR #533): `Database.Flush()` now saves metadata only when DDL changed the schema, so the per-row
+metadata cost is gone upstream too. The provider keeps its table-level flush — it remains the
+narrower barrier, and the two now cost the same.
 
-**Page reads are the one regression, and it is a deliberate engine default.** SharpCoreDB 2.2.0
+**Page reads are the one regression, and it is a deliberate engine default.** SharpCoreDB 2.2.x
 turns `DatabaseConfig.EnableAtRestRecordEncryption` **on** (2.0.0.x defaulted to off), so every read
 decrypts the record envelope. Measured in isolation on the same store: 84,296 reads/sec with it on
 versus **139,825 reads/sec** with it off — the 40 % gap. It is not free protection to drop: with the
@@ -276,5 +289,5 @@ The SharpCoreDB test project includes fault-injection tests: an internal `IQueue
 
 - **SharpCoreDB repository:** <https://github.com/MPCoreDeveloper/SharpCoreDB>
 - **SharpCoreDB 2.0.0.2 release notes (engine changes & numbers):** [`docs/2.0.0.2_WHAT_CHANGED.md`](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/2.0.0.2_WHAT_CHANGED.md)
-- **NuGet package:** [`SharpCoreDB`](https://www.nuget.org/packages/SharpCoreDB) — pinned to `2.2.0` (package 8.0.0; 7.2.0–7.4.0 shipped against `2.0.0.3`, 7.1.1 against `2.0.0.2`, 7.1.0 against `1.9.3`). Update the version in the `.csproj` when a newer release ships.
+- **NuGet package:** [`SharpCoreDB`](https://www.nuget.org/packages/SharpCoreDB) — pinned to `2.2.1` (package 8.0.0; 7.2.0–7.4.0 shipped against `2.0.0.3`, 7.1.1 against `2.0.0.2`, 7.1.0 against `1.9.3`). Update the version in the `.csproj` when a newer release ships.
 - **Engine issues found during implementation:** [`docs/sharpcoredb-known-issues.md`](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/sharpcoredb-known-issues.md)

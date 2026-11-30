@@ -92,7 +92,7 @@ later ship a `net11.0` assembly only. It is one storage choice among several, no
 for the file or SQLite stores. Payloads are sealed with AES-256-GCM under a key derived from the
 required master password (no default), and a store directory is owned by one instance at a time.
 
-Package 8.0.0 ships against the **SharpCoreDB 2.2.0** engine on `net11.0` and is not on nuget.org
+Package 8.0.0 ships against the **SharpCoreDB 2.2.1** engine on `net11.0` and is not on nuget.org
 yet — 7.4.0 is the current published release. The store format (`v1`), the `ITable`-based API
 surface, and every provider constructor are unchanged, so stores written by earlier releases open
 and run unmodified; the trade-off is that the provider now requires .NET 11 — stay on 7.4.0
