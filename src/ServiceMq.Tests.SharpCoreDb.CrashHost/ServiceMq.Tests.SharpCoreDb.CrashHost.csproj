@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!--
+      net11.0 to match ServiceMq.SharpCoreDb. This host exists only so the crash-consistency tests
+      can kill a real process while a store is open: an in-process test cannot prove durability,
+      because killing the test host kills the runner with it.
+    -->
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>ServiceMq.Tests.SharpCoreDb.CrashHost</AssemblyName>
+    <RootNamespace>ServiceMq.Tests.SharpCoreDb.CrashHost</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServiceMq.SharpCoreDb\ServiceMq.SharpCoreDb.csproj" />
+  </ItemGroup>
+
+</Project>

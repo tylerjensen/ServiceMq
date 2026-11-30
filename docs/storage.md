@@ -17,7 +17,7 @@ consumed or acknowledged.
 | `FileMessageStore` | Disk | Default; atomic file-per-message records and readable audit files |
 | `MemoryMessageStore` | Process only | Fast and isolated; all data disappears with the process |
 | `SqliteMessageStore` | Disk | Optional package; indexed records and SQLite transactions |
-| `SharpCoreDbMessageStore` | Disk | Optional package (net10.0); AES-256-GCM payload encryption, compact columnar storage |
+| `SharpCoreDbMessageStore` | Disk | Optional package (net11.0); AES-256-GCM payload encryption, compact columnar storage |
 | Custom `IMessageStore` | Provider-defined | Integrate another local store or application-specific engine |
 
 ### Default file provider
@@ -76,7 +76,7 @@ message. `FlushStorage()` and orderly disposal perform an explicit full checkpoi
 ### SharpCoreDB provider
 
 ```shell
-dotnet add package ServiceMq.SharpCoreDb --version 7.4.0
+dotnet add package ServiceMq.SharpCoreDb --version 8.0.0
 ```
 
 ```csharp
@@ -87,18 +87,29 @@ Storage = new StorageOptions
 }
 ```
 
-SharpCoreDB is an optional provider that targets `net10.0` only, because the SharpCoreDB
-package does. It is one storage choice among several, not a replacement for the file or
-SQLite stores. Payloads are sealed with AES-256-GCM under a key derived from the required
-master password (no default), and a store directory is owned by one instance at a time.
+SharpCoreDB is an optional provider that targets `net11.0` only, because SharpCoreDB 2.1.0 and
+later ship a `net11.0` assembly only. It is one storage choice among several, not a replacement
+for the file or SQLite stores. Payloads are sealed with AES-256-GCM under a key derived from the
+required master password (no default), and a store directory is owned by one instance at a time.
 
-Package 7.1.1 ships against the **SharpCoreDB 2.0.0.2** engine (the performance-first 2.x
-line). It is an in-place, backwards-compatible engine upgrade: existing stores created by
-7.1.0 / SharpCoreDB 1.9.3 open and run unchanged, the `ITable`-based API surface and store
-format (`v1`) are untouched, and no code changes are required. Brand-new store directories
-default to the fastest storage mode measured for this provider's workload (the legacy
-variable-length record layout) and record that choice in the store manifest; the storage mode
-is configurable per store through the `DatabaseConfig` constructor parameter.
+Package 8.0.0 ships against the **SharpCoreDB 2.2.1** engine on `net11.0` and is not on nuget.org
+yet — 7.4.0 is the current published release. The store format (`v1`), the `ITable`-based API
+surface, and every provider constructor are unchanged, so stores written by earlier releases open
+and run unmodified; the trade-off is that the provider now requires .NET 11 — stay on 7.4.0
+(SharpCoreDB 2.0.0.3, `net10.0`) if you must run on .NET 10.
+
+**New stores use the PageBased engine from 8.0.0** (recorded as `"engine": "pagebased"` in the
+store manifest). Existing stores keep the layout that created them — `"fast"` (the 7.x and
+pre-switch 8.0.0 default, variable-length records) reopens with that layout, and a store with no
+marker keeps the neutral engine defaults. Measured on NTFS: PageBased is at parity on single-row
+durable operations and 53× faster on buffered writes, 4.8× on point reads and 114× on purge.
+
+Fresh new-store directories default to the **PageBased** engine (recorded in the manifest as
+`"engine": "pagebased"`); stores created by earlier releases keep the layout that made them, so
+upgrading never changes an existing store's on-disk format. Measurements, the marker table and the
+opt-out (`new DatabaseConfig { AutoFixedWidthRecords = false }` for the legacy variable-length
+layout, or any other `DatabaseConfig`) are in the package README; the older 7.1.1 / 2.0.0.2 notes
+below are kept as history.
 
 See the package README (`docs/sharpcoredb-provider.md` inside the nupkg, or
 `src/ServiceMq.SharpCoreDb/README.md` in the repository) for the format, the ownership

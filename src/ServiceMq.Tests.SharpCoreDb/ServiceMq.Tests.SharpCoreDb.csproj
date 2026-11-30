@@ -2,18 +2,18 @@
 
   <PropertyGroup>
     <!--
-      net10.0 only: the SharpCoreDB package targets net10.0, so the provider and its tests do
-      too. This project is deliberately kept separate from ServiceMq.Tests (net8.0) so the
-      .NET 10 requirement stays scoped to this package rather than being imposed repository
+      net11.0 only: SharpCoreDB 2.1.0 and later ship a net11.0 assembly only, so the provider and its tests
+      do too. This project is deliberately kept separate from ServiceMq.Tests (net8.0) so the
+      .NET 11 requirement stays scoped to this package rather than being imposed repository
       wide through global.json.
     -->
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <!-- xunit.v3 builds test projects as self-executing apps. -->
     <OutputType>Exe</OutputType>
     <!--
       Run through the VSTest adapter rather than the Microsoft Testing Platform runner so
-      "dotnet test" keeps working without a repository-wide global.json opt-in. The .NET 10
+      "dotnet test" keeps working without a repository-wide global.json opt-in. The .NET 11
       SDK errors out of the VSTest target for MTP applications, which is what
       IsTestingPlatformApplication turns off here.
     -->
@@ -23,9 +23,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.10.0" />
-    <PackageReference Include="xunit.v3" Version="4.0.0" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.0">
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
     </PackageReference>
@@ -34,6 +34,11 @@
   <ItemGroup>
     <ProjectReference Include="..\ServiceMq\ServiceMq.csproj" />
     <ProjectReference Include="..\ServiceMq.SharpCoreDb\ServiceMq.SharpCoreDb.csproj" />
+    <!--
+      Build dependency only: the crash-consistency tests launch this host as a child process and
+      would rather not link its assembly (the host is an executable, not a library).
+    -->
+    <ProjectReference Include="..\ServiceMq.Tests.SharpCoreDb.CrashHost\ServiceMq.Tests.SharpCoreDb.CrashHost.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

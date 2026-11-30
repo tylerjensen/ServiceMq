@@ -4,7 +4,16 @@ A [SharpCoreDB](https://github.com/MPCoreDeveloper/SharpCoreDB) storage provider
 
 ServiceMq stores queue state behind `IMessageStore`, and ships several implementations: files (the default), memory, SQLite, and this one. They are interchangeable — pick whichever fits your deployment. This package exists so SharpCoreDB is available as a choice; it is not a recommended replacement for the SQLite or file providers.
 
-> **Requires .NET 10.0.** The SharpCoreDB NuGet package (currently `2.0.0.3`) targets `net10.0` (C# 14) only. Use `ServiceMq.Sqlite` or the built-in file store for `netstandard2.0` / `net8.0` consumers.
+> **Requires .NET 11.0.** The SharpCoreDB NuGet package (currently `2.2.1`) targets `net11.0` (C# 15) only. Use `ServiceMq.Sqlite` or the built-in file store for `netstandard2.0` / `net8.0` consumers, and stay on package 7.4.0 (SharpCoreDB `2.0.0.3`) if you must run on .NET 10.
+
+## Upgrade: .NET 11 and SharpCoreDB 2.2.x (package 8.0.0)
+
+`ServiceMq.SharpCoreDb` **8.0.0** targets `net11.0` and pins SharpCoreDB **2.2.1**, because
+SharpCoreDB 2.1.0 and later ship a `net11.0` assembly only — the net10.0 / C# 14 line stays on
+the 2.0.0.x packages. It is a major version because .NET 10 support is dropped; applications
+that must stay on .NET 10 keep using 7.4.0 with SharpCoreDB 2.0.0.3. No public API, store
+format (`v1`), or durability behavior changed, and stores written by earlier releases open
+unmodified.
 
 ## Upgrade: SharpCoreDB 2.0.0.2 engine (package 7.1.1)
 
@@ -50,7 +59,7 @@ The upgrade is **fully backwards compatible**:
 - Downgrading a store that has been written under 2.0.0.2 back to a pre-2.0 engine is **not**
   supported (the engine documents the same policy for databases that contain commit-time
   tombstone markers), so back up before rolling back a deployment.
-- The package still targets `net10.0` only and still requires a master password.
+- At 7.1.1 the package still targeted `net10.0` only and still requires a master password.
 
 ### Engine mode used for new stores
 
@@ -62,27 +71,102 @@ were measured on that workload (same machine/environment as the benchmark below)
 - The 2.x **fixed-width columnar default is slower than 1.9.3 for this access pattern**
   (~600 vs ~1,900 buffered writes/sec; ~300 vs ~2,300 purge rows/sec on the reference machine).
 - The **legacy variable-length record layout** (`AutoFixedWidthRecords = false`) keeps the
-  record format this provider was written for and is the fastest *correct* mode: buffered
-  writes ~2,300/sec, purge ~1,100 rows/sec, reads ~150K/sec — back at or above the 1.9.3
-  numbers while running on the hardened 2.0 engine.
-- The **page-based** engine measured even faster in a single session (buffered writes
-  ~200K/sec, reads ~750K/sec) but its primary-key index is not rebuilt on reopen —
-  `ITable.FindByPrimaryKey` returns `null` after a restart while a full scan still sees the
-  rows — so the provider does not use it as the default.
+  record format this provider was written for and was the fastest *correct* mode on the 2.0
+  engine: buffered writes ~2,300/sec, purge ~1,100 rows/sec, reads ~150K/sec — back at or above
+  the 1.9.3 numbers. It was the new-store default up to 8.0.0; from 8.0.0 PageBased is the
+  default (see the measurement below), and this layout stays for existing stores and as an
+  explicit opt-in.
+- The **page-based** engine is the fastest mode for batched and read-mostly work (buffered writes,
+  point reads, purge) but slower than the variable-length layout on every single-row durable
+  operation — see the measurement below. Earlier releases documented a broken reopen —
+  `ITable.FindByPrimaryKey` returned `null` after a restart while a full scan still saw the rows —
+  but **SharpCoreDB 2.2.x rebuilds the primary-key index on reopen**, and
+  `PageBasedEngine_SurvivesReopen` now pins that.
 
-Brand-new store directories therefore default to the legacy variable-length layout. The choice
-is recorded in the store manifest (`"engine": "fast"`) and every reopen reuses the recorded
-layout, so stores survive restarts. Existing stores created by 7.1.0 / SharpCoreDB 1.9.3 have
-no marker and keep the exact behaviour they had before. The mode is **configurable**: pass an
-explicit `DatabaseConfig` to any constructor to override it (new and existing stores alike):
+Re-measured for **8.0.0** on the reference machine (12 logical cores, .NET 11.0.0, local NTFS
+volume, median of 3 samples, `dotnet run --project src/ServiceMq.Benchmarks -- --sharpcoredb-engine=…`).
+The 7.4.0 column is the same benchmark built from the previous release (net10.0, SharpCoreDB
+2.0.0.3), so the upgrade comparison is apples to apples:
+
+| Operation | 7.4.0 (net10.0, SharpCoreDB 2.0.0.3) | 8.0.0 default (net11.0, SharpCoreDB 2.2.0) | 8.0.0 PageBased (opt-in) |
+|---|---|---|---|
+| Write (`FlushToDisk`) | 1,238 ops/sec | **2,271 ops/sec** | 2,138 ops/sec |
+| Write (buffered + 1 flush) | 1,926 ops/sec | 2,278 ops/sec | **120,980 ops/sec** |
+| Read | **132,592 ops/sec** | 101,616 ops/sec | **490,099 ops/sec** |
+| Contains | 4.51M ops/sec | 4.88M ops/sec | **6.62M ops/sec** |
+| Append to existing (`FlushToDisk`) | 1,334 ops/sec | **2,157 ops/sec** | 1,807 ops/sec |
+| Move (Outgoing → DeadLetter) | 659 ops/sec | **1,102 ops/sec** | 1,051 ops/sec |
+| Delete | 1,375 ops/sec | **2,182 ops/sec** | 2,142 ops/sec |
+| Purge (per row) | 2,202 rows/sec | 2,202 rows/sec | **250,250 rows/sec** |
+| GetStatistics | 3,772 ops/sec | 4,342 ops/sec | **4,955 ops/sec** |
+
+**Re-verified on SharpCoreDB 2.2.1 (2026-11-30).** The engine bump 2.2.0 → 2.2.1 keeps the same
+`net11.0` assembly, package graph and public API, and required no provider change. The same benchmark
+re-run on this machine (this time from the ReFS workspace volume, which the provider no longer
+penalises) reported for the provider default (PageBased) 2,161 durable writes/sec, 127,422 buffered
+writes/sec, 403,138 reads/sec, 6.62M `Contains`/sec, 1,851 appends/sec, 1,072 moves/sec, 2,158
+deletes/sec, 254,712 purge rows/sec and 4,960 `GetStatistics`/sec; the legacy variable-length layout
+reported 2,474 / 2,481 / 104,525 / 4.88M / 2,306 / 1,201 / 2,442 / 2,460 / 5,015. Every number sits
+within run-to-run noise of the 2.2.0 table above, and both layouts pass the 54-test SharpCoreDB
+suite including the process-kill crash tests.
+
+**Where the 8.0.0 win comes from: the provider stopped rewriting the database metadata per
+operation.** Up to 7.4.0 the table wrapper's `Flush()` called `IDatabase.Flush()`, and SharpCoreDB's
+`Database.Flush()` serializes the schema of every table to JSON and rewrites `meta.dat`
+*unconditionally* — on every `DurabilityMode.FlushToDisk` write, append, move and delete. 8.0.0
+flushes only the table's storage engine for row durability and persists the schema
+(`IDatabase.Flush()`) once at open and once per compaction. That is why every durable operation is
+~1.6–1.8× faster than 7.4.0 while the data path is unchanged — and it also removed a filesystem
+cliff (see the note below). SharpCoreDB 2.2.1 fixed the same problem engine-side (issue #532,
+PR #533): `Database.Flush()` now saves metadata only when DDL changed the schema, so the per-row
+metadata cost is gone upstream too. The provider keeps its table-level flush — it remains the
+narrower barrier, and the two now cost the same.
+
+**Page reads are the one regression, and it is a deliberate engine default.** SharpCoreDB 2.2.x
+turns `DatabaseConfig.EnableAtRestRecordEncryption` **on** (2.0.0.x defaulted to off), so every read
+decrypts the record envelope. Measured in isolation on the same store: 84,296 reads/sec with it on
+versus **139,825 reads/sec** with it off — the 40 % gap. It is not free protection to drop: with the
+engine's record encryption on, the queue key names, areas and timestamps are encrypted too; with it
+off they are plaintext on disk (payloads stay sealed by this provider either way). Callers who want
+the 7.x posture and the read throughput pass
+`new DatabaseConfig { AutoFixedWidthRecords = false, EnableAtRestRecordEncryption = false }`.
+
+**PageBased is the default for brand-new stores from 8.0.0.** It is at parity with the legacy
+variable-length layout on single-row durable work and far ahead on everything batched or
+read-mostly (buffered writes 53×, point reads 4.8×, purge 114×, `Contains` 1.36×), and its crash
+consistency is covered by the process-kill tests below. SharpCoreDB itself still labels PageBased
+"not yet OLTP-ready" and no longer auto-selects it, so this is a deliberate provider decision,
+recorded per store in the manifest as `"engine": "pagebased"`; pass an explicit `DatabaseConfig`
+to choose another layout. Existing stores are unaffected — see the next section.
+
+> **Benchmark environment still matters for the engine itself.** SharpCoreDB's `IDatabase.Flush()`
+> (the full metadata save) is roughly 7× more expensive on ReFS than on NTFS, and so is any workload
+> that calls it in a loop — the engine's own SQL/metadata benchmarks included. 8.0.0 no longer pays
+> that cost per queue operation, so ServiceMq is fine on ReFS, but run the benchmark binary from a
+> local NTFS volume when comparing engine numbers (it prints its `App volume`).
+
+Every store records the layout that created it in the manifest, and each reopen reuses that recorded
+layout — the engine is chosen from the configuration at open, so a mismatched reopen would silently
+read an empty table:
+
+| Manifest `engine` | Written by | Reopens with |
+|---|---|---|
+| `"pagebased"` | 8.0.0 and later, new store directories | the PageBased engine |
+| `"fast"` | the 7.x line and the pre-switch 8.0.0 builds | the legacy variable-length layout |
+| absent | 7.1.0 / SharpCoreDB 1.9.3, or any store opened with an explicit `DatabaseConfig` | the neutral engine defaults, so the persisted layout decides |
+
+Upgrading an existing 7.x store therefore keeps its exact on-disk layout and behaviour. The mode is
+**configurable**: pass an explicit `DatabaseConfig` to any constructor to override it (new and
+existing stores alike) — that is also how a *new* store stays on the legacy layout:
 
 ```csharp
-// The engine's own 2.x default (fixed-width columnar) for newly created tables.
-var store = new SharpCoreDbMessageStore(path, masterPassword, new DatabaseConfig());
-
-// Explicit page-based engine (fast in-session; see the reopen caveat above).
-var pageStore = new SharpCoreDbMessageStore(path, masterPassword,
+// 8.0.0 default for new stores (explicit form of passing no config at all).
+var store = new SharpCoreDbMessageStore(path, masterPassword,
     new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased });
+
+// The previous default: legacy variable-length records.
+var legacyStore = new SharpCoreDbMessageStore(path, masterPassword,
+    new DatabaseConfig { AutoFixedWidthRecords = false });
 ```
 
 > If you supply a custom `DatabaseConfig` that changes the storage mode, pass the **same
@@ -112,7 +196,7 @@ The master password is required and has no default. It opens the SharpCoreDB dat
 
 | File | Purpose |
 |---|---|
-| `servicemq-store.json` | Store manifest: format version, key-derivation parameters, the per-store salt, the active table generation, and (for stores created from 7.1.1 on the fast default) the engine-mode marker. **Losing it loses every payload** — back it up with the data. |
+| `servicemq-store.json` | Store manifest: format version, key-derivation parameters, the per-store salt, the active table generation, and the engine-mode marker (`pagebased` / `fast`, see "Engine mode used for new stores"). **Losing it loses every payload** — back it up with the data. |
 | `servicemq.lock` | Ownership lock, held open for the life of the store. |
 | `queue_items*.dat`, `meta.dat`, `.salt` | SharpCoreDB's own files. |
 
@@ -182,15 +266,22 @@ What the numbers say:
 
 ## Building and testing
 
-The projects are `net10.0`-only, so the .NET 10 SDK is required to build `src/ServiceMq.slnx`. It still compiles the `netstandard2.0` / `net8.0` targets of ServiceMq and ServiceMq.Sqlite normally — shipped package targets are unchanged.
+The projects are `net11.0`-only, so the .NET 11 SDK is required to build `src/ServiceMq.slnx`. It still compiles the `netstandard2.0` / `net8.0` targets of ServiceMq and ServiceMq.Sqlite normally — shipped package targets are unchanged.
 
 ```
 dotnet build src/ServiceMq.slnx -c Release
 dotnet test src/ServiceMq.Tests.SharpCoreDb -c Release
 dotnet run --project src/ServiceMq.Benchmarks -c Release
+dotnet run --project src/ServiceMq.Benchmarks -c Release -- --sharpcoredb-engine=legacy
+dotnet run --project src/ServiceMq.Benchmarks -c Release -- --sharpcoredb-engine=pagebased
 ```
 
-Both test projects use xunit.v3 through the VSTest adapter, so plain `dotnet test` works. That is deliberate: xunit.v3 defaults to the Microsoft Testing Platform runner, and on the .NET 10 SDK MTP requires a repository-wide `global.json` opt-in that applies to every test project at once. Setting `IsTestingPlatformApplication` to `false` in each test `.csproj` keeps the choice per project and leaves the .NET 10 requirement scoped to this package.
+The crash-consistency tests launch `src/ServiceMq.Tests.SharpCoreDb.CrashHost` as a child process:
+the host writes durable rows and then waits, and the test kills it. That is deliberate — an
+in-process test cannot prove durability, because `Process.Kill()` would take the test runner with
+it. The host is a build dependency of the test project, so `dotnet test` on the solution is enough.
+
+Both test projects use xunit.v3 through the VSTest adapter, so plain `dotnet test` works. That is deliberate: xunit.v3 defaults to the Microsoft Testing Platform runner, and on the .NET 11 SDK MTP requires a repository-wide `global.json` opt-in that applies to every test project at once. Setting `IsTestingPlatformApplication` to `false` in each test `.csproj` keeps the choice per project and leaves the .NET 11 requirement scoped to this package.
 
 The SharpCoreDB test project includes fault-injection tests: an internal `IQueueTable` seam (visible via `InternalsVisibleTo`) lets tests throw at exact points inside `Move`, `Delete`, `Purge`, and `Write`, tamper with stored envelopes, and force compaction on small tables.
 
@@ -198,5 +289,5 @@ The SharpCoreDB test project includes fault-injection tests: an internal `IQueue
 
 - **SharpCoreDB repository:** <https://github.com/MPCoreDeveloper/SharpCoreDB>
 - **SharpCoreDB 2.0.0.2 release notes (engine changes & numbers):** [`docs/2.0.0.2_WHAT_CHANGED.md`](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/2.0.0.2_WHAT_CHANGED.md)
-- **NuGet package:** [`SharpCoreDB`](https://www.nuget.org/packages/SharpCoreDB) — pinned to `2.0.0.3` (package 7.2.0; 7.1.1 shipped against `2.0.0.2`, 7.1.0 against `1.9.3`). Update the version in the `.csproj` when a newer release ships.
+- **NuGet package:** [`SharpCoreDB`](https://www.nuget.org/packages/SharpCoreDB) — pinned to `2.2.1` (package 8.0.0; 7.2.0–7.4.0 shipped against `2.0.0.3`, 7.1.1 against `2.0.0.2`, 7.1.0 against `1.9.3`). Update the version in the `.csproj` when a newer release ships.
 - **Engine issues found during implementation:** [`docs/sharpcoredb-known-issues.md`](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/sharpcoredb-known-issues.md)

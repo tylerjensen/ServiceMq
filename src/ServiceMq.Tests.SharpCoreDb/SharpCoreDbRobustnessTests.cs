@@ -7,8 +7,11 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB;
+using SharpCoreDB.Interfaces;
 using Xunit;
 
 namespace ServiceMq.Tests.SharpCoreDb
@@ -67,7 +70,7 @@ namespace ServiceMq.Tests.SharpCoreDb
         }
 
         [Fact]
-        public void Manifest_RecordsFastEngineMarker_ForNewDefaultStore()
+        public void Manifest_RecordsPageBasedMarker_ForNewDefaultStore()
         {
             var root = SharpCoreDbStorageTests.NewRoot();
             try
@@ -75,14 +78,68 @@ namespace ServiceMq.Tests.SharpCoreDb
                 using (var store = Open(root))
                     store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
 
-                // The default new-store engine mode (legacy variable-length records) must be
-                // recorded so reopening reuses the same mode instead of silently reading an
-                // empty table under a different engine.
+                // The default new-store engine (PageBased) must be recorded so reopening reuses the
+                // same engine instead of silently reading an empty table under a different one.
                 var json = JsonNode.Parse(File.ReadAllText(Path.Combine(root, ManifestFile)))!;
-                Assert.Equal("fast", (string)json["engine"]!);
+                Assert.Equal("pagebased", (string)json["engine"]!);
+
+                // A page-based table keeps its rows in "<name>.pages"; the variable-length layout
+                // uses "<name>.dat". The file is the observable proof of which engine opened.
+                Assert.True(File.Exists(Path.Combine(root, "queue_items.pages")),
+                    "expected a page-based table file; files: " +
+                    string.Join(", ", Directory.GetFiles(root).Select(Path.GetFileName)));
 
                 using var reopened = Open(root);
                 Assert.Equal("payload", reopened.Read(StorageArea.Outgoing, "a.omq").Value);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// Stores written before the PageBased switch carry the legacy <c>"fast"</c> marker — that is
+        /// every 7.x store created on the new-store default, plus the unreleased 8.0.0 builds. They
+        /// must keep reopening with the variable-length layout: the engine is chosen from the config
+        /// at open, so mapping the marker to the wrong config would silently read an empty table.
+        /// </summary>
+        [Fact]
+        public void LegacyFastMarker_ReopensWithTheVariableLengthLayout()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password,
+                    new DatabaseConfig { AutoFixedWidthRecords = false }))
+                {
+                    store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
+                }
+
+                // Simulate a store written by the previous default: an explicit config writes no
+                // marker, so add the legacy one by hand.
+                EditManifest(root, json => json["engine"] = "fast");
+                Assert.False(File.Exists(Path.Combine(root, "queue_items.pages")),
+                    "the variable-length layout must not create a page-based table file");
+
+                using var reopened = Open(root);
+                Assert.Equal("payload", reopened.Read(StorageArea.Outgoing, "a.omq").Value);
+                Assert.Equal(new[] { "a.omq" }, reopened.GetKeys(StorageArea.Outgoing).ToArray());
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>An unknown engine marker must be rejected, never guessed.</summary>
+        [Fact]
+        public void UnknownEngineMarker_IsRejected()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = Open(root))
+                    store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
+
+                EditManifest(root, json => json["engine"] = "nonsense");
+
+                var ex = Assert.Throws<NotSupportedException>(() => Open(root));
+                Assert.Contains("nonsense", ex.Message);
             }
             finally { SharpCoreDbStorageTests.Cleanup(root); }
         }
@@ -618,6 +675,201 @@ namespace ServiceMq.Tests.SharpCoreDb
             finally { SharpCoreDbStorageTests.Cleanup(root); }
         }
 
+        // ----- engine configuration (caller-supplied DatabaseConfig) -----------------------
+
+        /// <summary>
+        /// A caller-supplied <see cref="DatabaseConfig"/> is copied onto the engine config the
+        /// provider hands to SharpCoreDB, and its properties are init-only, so that copy is
+        /// reflective. This pins that the copy actually runs (no other test passes a non-null
+        /// config), that an explicit config wins over the fast new-store default, and that the
+        /// store round-trips across a reopen with the same config — which the README requires
+        /// because SharpCoreDB selects its storage engine from the config at open time.
+        /// </summary>
+        [Fact]
+        public void ExplicitDatabaseConfig_IsAppliedAndSurvivesReopen()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password, new DatabaseConfig()))
+                {
+                    store.Write(StorageArea.Outgoing, "a.omq", "payload", DurabilityMode.FlushToDisk);
+                    Assert.Equal("payload", store.Read(StorageArea.Outgoing, "a.omq").Value);
+                }
+
+                // An explicit config is recorded as "no marker": the caller owns the engine choice,
+                // so nothing about this store's layout is pinned for a config-less reopen.
+                var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(root, ManifestFile)))!;
+                Assert.Null((string?)manifest["engine"]?.GetValue<string>());
+
+                using (var store = new SharpCoreDbMessageStore(root, Password, new DatabaseConfig()))
+                {
+                    Assert.Equal("payload", store.Read(StorageArea.Outgoing, "a.omq").Value);
+                    Assert.Equal(new[] { "a.omq" }, store.GetKeys(StorageArea.Outgoing).ToArray());
+                    Assert.Equal(1, store.GetStatistics(StorageArea.Outgoing).Count);
+                }
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// <c>EnableBatchEncryption</c> is forced on for the engine config no matter what the
+        /// caller passes, so a caller-supplied config cannot weaken the store to plaintext on
+        /// disk. Also proves the reflective copy tolerates an explicit <c>false</c>.
+        /// </summary>
+        [Fact]
+        public void ExplicitDatabaseConfig_CannotDisableAtRestEncryption()
+        {
+            const string secret = "plaintext-that-must-never-appear";
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password,
+                    new DatabaseConfig { EnableBatchEncryption = false }))
+                {
+                    store.Write(StorageArea.Outgoing, "s.omq", secret, DurabilityMode.FlushToDisk);
+                    Assert.Equal(secret, store.Read(StorageArea.Outgoing, "s.omq").Value);
+                }
+
+                Assert.False(SharpCoreDbStorageTests.ContainsText(root, secret),
+                    "EnableBatchEncryption must stay forced on even when the caller passes false.");
+
+                using var reopened = new SharpCoreDbMessageStore(root, Password,
+                    new DatabaseConfig { EnableBatchEncryption = false });
+                Assert.Equal(secret, reopened.Read(StorageArea.Outgoing, "s.omq").Value);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// SharpCoreDB 2.0.0.x did not rebuild the PageBased primary-key index on reopen:
+        /// <c>FindByPrimaryKey</c> returned <see langword="null"/> after a restart while a full
+        /// scan still saw the rows, which is why the provider README described PageBased as
+        /// in-session only. SharpCoreDB 2.2.x rebuilds the index (verified on 2.2.0, 2026-11-29,
+        /// and re-verified on 2.2.1, 2026-11-30), so a
+        /// caller who opts into PageBased gets a store that survives a restart like any other.
+        /// This pins that, so a future engine regression cannot silently lose rows for callers
+        /// who opted in.
+        /// </summary>
+        [Fact]
+        public void PageBasedEngine_SurvivesReopen()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            var config = new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased };
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    store.Write(StorageArea.Outgoing, "a.omq", "alpha", DurabilityMode.FlushToDisk);
+                    store.Write(StorageArea.Outgoing, "b.omq", "bravo", DurabilityMode.FlushToDisk);
+                    store.Write(StorageArea.Outgoing, "c.omq", "charlie", DurabilityMode.FlushToDisk);
+                    store.Delete(StorageArea.Outgoing, "c.omq");
+                    store.Move(StorageArea.Outgoing, StorageArea.DeadLetter, "b.omq");
+                }
+
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    Assert.Equal(new[] { "a.omq" }, store.GetKeys(StorageArea.Outgoing).ToArray());
+                    Assert.Equal(new[] { "b.omq" }, store.GetKeys(StorageArea.DeadLetter).ToArray());
+                    Assert.Equal("alpha", store.Read(StorageArea.Outgoing, "a.omq").Value);
+                    Assert.Equal("bravo", store.Read(StorageArea.DeadLetter, "b.omq").Value);
+                    Assert.False(store.Contains(StorageArea.Outgoing, "c.omq"));
+                    Assert.Equal(1, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal(1, store.GetStatistics(StorageArea.DeadLetter).Count);
+
+                    // Writes after the reopen must keep working on the same page-based table.
+                    store.Write(StorageArea.Outgoing, "d.omq", "delta", DurabilityMode.FlushToDisk);
+                    Assert.Equal("delta", store.Read(StorageArea.Outgoing, "d.omq").Value);
+                }
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// Compaction swaps the active table for a new generation and drops the old one, and the
+        /// replacement inherits the engine configuration. A PageBased store therefore has to keep
+        /// working across that swap — including the deletes that triggered it — and across the
+        /// reopen that follows, where the generation is resolved from the manifest.
+        /// </summary>
+        [Fact]
+        public void PageBasedEngine_Compaction_SurvivesReopen()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            var config = new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased };
+            try
+            {
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    store.CompactionMinimumTombstones = 8;
+                    for (var i = 0; i < 20; i++)
+                        store.Write(StorageArea.Outgoing, $"k{i:D2}.omq", $"v{i}", DurabilityMode.Buffered);
+                    store.Flush();
+
+                    // 12 tombstones >= 8 and >= 8 live rows: compaction runs on the 12th delete.
+                    for (var i = 0; i < 12; i++)
+                        store.Delete(StorageArea.Outgoing, $"k{i:D2}.omq");
+
+                    Assert.Equal("queue_items_g1", ActiveTable(root));
+                    Assert.Equal(8, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal("v12", store.Read(StorageArea.Outgoing, "k12.omq").Value);
+                    Assert.False(store.Contains(StorageArea.Outgoing, "k11.omq"));
+                }
+
+                using (var store = new SharpCoreDbMessageStore(root, Password, config))
+                {
+                    Assert.Equal(8, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal("v12", store.Read(StorageArea.Outgoing, "k12.omq").Value);
+                    Assert.False(store.Contains(StorageArea.Outgoing, "k11.omq"));
+                    Assert.Equal(new[] { "queue_items_g1" }, TableNames(root));
+
+                    // The compacted generation keeps accepting the provider's row updates.
+                    store.Delete(StorageArea.Outgoing, "k19.omq");
+                    store.Write(StorageArea.Outgoing, "k00.omq", "again", DurabilityMode.FlushToDisk);
+                    Assert.Equal(8, store.GetStatistics(StorageArea.Outgoing).Count);
+                    Assert.Equal("again", store.Read(StorageArea.Outgoing, "k00.omq").Value);
+                }
+
+                // The previous generation must not leave its data files behind. A page-based table
+                // stores its rows in "<name>.pages", not in "<name>.dat", which is the only
+                // generation file the compaction cleanup used to delete.
+                var leftoverGenerationFiles = Directory.GetFiles(root)
+                    .Select(Path.GetFileName)
+                    .Where(name => name != null && name.StartsWith("queue_items.", StringComparison.Ordinal))
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToArray();
+                Assert.Empty(leftoverGenerationFiles);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
+        /// <summary>
+        /// The async surface is a cancellation-aware wrapper over the synchronous store: a
+        /// canceled token must throw before touching storage and must leave the instance (and
+        /// the engine handle) usable afterwards.
+        /// </summary>
+        [Fact]
+        public async Task AsyncSurface_HonorsCancellation_AndLeavesStoreUsable()
+        {
+            var root = SharpCoreDbStorageTests.NewRoot();
+            try
+            {
+                using var store = Open(root);
+                using var canceled = new CancellationTokenSource();
+                canceled.Cancel();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => store.WriteAsync(StorageArea.Outgoing, "c.omq", "payload", DurabilityMode.FlushToDisk, canceled.Token));
+                Assert.False(store.Contains(StorageArea.Outgoing, "c.omq"));
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => store.ReadAsync(StorageArea.Outgoing, "c.omq", canceled.Token));
+
+                await store.WriteAsync(StorageArea.Outgoing, "c.omq", "payload", DurabilityMode.FlushToDisk);
+                Assert.Equal("payload", (await store.ReadAsync(StorageArea.Outgoing, "c.omq")).Value);
+            }
+            finally { SharpCoreDbStorageTests.Cleanup(root); }
+        }
+
         // ----- helpers ---------------------------------------------------------------------
 
         private static string ActiveTable(string root) =>
@@ -738,6 +990,12 @@ namespace ServiceMq.Tests.SharpCoreDb
             {
                 Before?.Invoke("Flush", null);
                 Inner.Flush();
+            }
+
+            public void SaveSchema()
+            {
+                Before?.Invoke("SaveSchema", null);
+                Inner.SaveSchema();
             }
         }
     }

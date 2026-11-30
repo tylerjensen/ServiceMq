@@ -8,5 +8,6 @@
   <Project Path="ServiceMq.SharpCoreDb/ServiceMq.SharpCoreDb.csproj" />
   <Project Path="ServiceMq.Tests/ServiceMq.Tests.csproj" />
   <Project Path="ServiceMq.Tests.SharpCoreDb/ServiceMq.Tests.SharpCoreDb.csproj" />
+  <Project Path="ServiceMq.Tests.SharpCoreDb.CrashHost/ServiceMq.Tests.SharpCoreDb.CrashHost.csproj" />
   <Project Path="ServiceMq.Benchmarks/ServiceMq.Benchmarks.csproj" />
 </Solution>
